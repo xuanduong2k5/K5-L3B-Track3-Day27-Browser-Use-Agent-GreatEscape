@@ -33,7 +33,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 > Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
 
 - **Quyết định:** Một lượt `gemini-decision-1` để nhận bìa sách trên kệ. Model chat mặc định là `gemini-3.5-flash-lite`, chuyển sang `gemini-3.8-flash` khi trang báo lỗi, thất bại lặp lại hoặc JSON hỏng. Prompt chỉ giữ dữ kiện, ghi chú và các bước gần nhất.
-- **Đánh đổi:** Trang quen gần như không tốn tiền ($0,0001/lượt). Trang đổi tên đồ vật thì tốn hơn nhiều: đề biến thể đội tự tạo lên tới $0,033/lượt.
+- **Đánh đổi:** Trang quen gần như không tốn tiền (1e-4 USD/lượt). Trang đổi tên đồ vật thì tốn hơn nhiều: đề biến thể đội tự tạo lên tới $0,033/lượt.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
@@ -61,8 +61,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
 | `public_case_1` | Bản nền (Baseline) | 4/12 | 0,13 / 0,33 / 0,25 / 0,00 | 0 · 89.129 · 81.589 | 0,0000 · 0,0129 · 0,0120 | N/A | 18,3 |
-| `public_case_1` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 0,0001 | 0,001 | 105,0 |
-| `public_case_2` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 0,0001 | 0,0008 | 105,0 |
+| `public_case_1` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,001 | 105,0 |
+| `public_case_2` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,0008 | 105,0 |
 
 - Phòng qua tính trên 3 lượt × 4 phòng. Token là token chat; lượt đọc ảnh bằng `gemini-decision-1` không ghi token.
 - Bản nền ghi riêng từng lượt. Lượt 1 bị `TIMEOUT` nên sổ ghi 0 token và $0, dù đã có gọi model.
