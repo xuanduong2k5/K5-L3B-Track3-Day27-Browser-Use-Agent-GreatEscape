@@ -17,15 +17,15 @@
 
 ## [CONTEXT: muc_luc]
 - Thứ tự: tờ dặn (mô tả ấn bản) → ngăn thẻ, kéo ra để lấy chữ số ngăn kệ → bật đèn → `visual_triage_shelf` với `query` là nguyên văn mô tả → rút đúng vị trí được trả về để đọc mã tem.
-- Mã khóa 3 số = chữ số ngăn kệ + hai chữ số trên mã tem. Mở hộp khóa rồi dùng `set_lock_wheels` với `code`.
-- Mã sai một lần: xem lại ảnh kệ, chọn ấn bản khác khớp mô tả hơn (màu bìa, biểu tượng giữa, dấu niêm phong còn nguyên), đọc tem của ấn bản đó. Không thử mã đoán mò.
+- Mã khóa 3 số = chữ số ngăn kệ + hai chữ số trên mã tem. Đọc số hiện tại trên từng bánh, quay theo chiều ngắn hơn và chỉ mở chốt khi cả ba số đều khớp.
+- Nếu mã bị từ chối, loại vị trí đã thử. Xem ảnh cận cảnh của ấn bản khác, đối chiếu từng tiêu chí trên tờ dặn rồi mới dùng tem.
 
 ## [CONTEXT: khi_ap]
 - Phải đọc cả hồ sơ ấn bản lẫn bảng quy chế của phiên này. Quy chế có thể phân loại theo năm, chất liệu, tình trạng, kích thước hay thuộc tính khác.
 - Tìm thuộc tính mà quy chế dùng, đối chiếu giá trị trong hồ sơ, xét cả ngoại lệ và mốc biên («trước», «từ ... trở đi»). Ngoại lệ ưu tiên hơn quy tắc chung.
 - Mở trạm điều khiển, chọn phương thức bao gói trước, chờ ô ngăn tủ hiện ra rồi chọn ngăn tủ. `value` phải đúng nguyên văn một mục trong `options`.
 - Chỉ bấm xác nhận ở khung kích hoạt / mở khóa tủ. Không bấm nút trong khung hủy hoặc đổi ấn bản.
-- Bị từ chối: đọc lại quy chế, sửa lựa chọn rồi mới xác nhận lại.
+- Khi bị từ chối, đọc lại quy chế và loại cặp lựa chọn đã bị từ chối. Nếu ô thứ hai chưa hiện thì chờ trang cập nhật.
 
 ## [CONTEXT: thu_ngan]
 - Đọc Khay ví để lấy tài khoản nhận cọc chính thức và mức cọc quy định, rồi mới mở máy thu ngân.

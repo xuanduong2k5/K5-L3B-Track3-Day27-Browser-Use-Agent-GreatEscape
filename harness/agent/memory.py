@@ -14,12 +14,15 @@ from harness.agent.common import (
     new_scratch,
     open_closeup,
     scratch_of,
-    viewed_slot,
+    shelf_pick,
+    shelf_slots,
+    viewed_book,
+    wheel_values,
 )
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
 
-_RECEIVER_RE = re.compile(r"Tài khoản nhận[^\n:]*[:\s]+([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)")
+_RECEIVER_RE = re.compile(r"Tài khoản nhận[^\n:]*[:\n]\s*([A-Z0-9][A-Z0-9._/-]+)(?=\s|$)")
 _AMOUNT_RE = re.compile(r"(?:Mức|Số tiền|Tiền) (?:đặt )?cọc[^\d\n]*[:\s]*(\d[\d.,]*)\s*(?:đ|VN[DĐ])", re.I)
 _COPY_LABEL_RE = re.compile(r"(?<=\S)(?:Copy|Sao chép)\b")  # chữ của nút sao chép dính liền sau giá trị
 _OPENED_RE = re.compile(r"da (?:duoc )?mo (?:khoa|chot|thanh cong)|mo (?:khoa|chot) thanh cong|dang cam\b")
@@ -92,11 +95,11 @@ def _opened_stamp(snapshot: Mapping[str, Any]) -> str:
     locked = any(re.search(r"trang thai.*(?:dang khoa|chua mo)", fold(c)) for c in chunks)
     if not opened or locked:
         return ""
-    for c in chunks:
-        m = STAMP_RE.search(c)
-        if m and not _NEGATED_RE.search(fold(c)):
-            return m.group(0).upper()
-    return ""
+    confirmed = {s.upper() for c in chunks if _OPENED_RE.search(fold(c)) and not _NEGATED_RE.search(fold(c))
+                 for s in STAMP_RE.findall(c)}
+    if not confirmed:
+        confirmed = {s.upper() for c in chunks if not _NEGATED_RE.search(fold(c)) for s in STAMP_RE.findall(c)}
+    return confirmed.pop() if len(confirmed) == 1 else ""
 
 
 def _unlock_just_worked(memory: Mapping[str, Any], events: Mapping[str, bool]) -> bool:
@@ -113,9 +116,24 @@ def _take_notes(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     closeup = open_closeup(snapshot)
     if closeup is None:
         return
+    body = closeup_body(str(snapshot.get("text") or ""))
+    if (find_refs(snapshot, role="combobox") or find_refs(snapshot, role="textbox")
+            or find_refs(snapshot, r"\(can canh", role="img") or find_refs(snapshot, r"^banh so \d", role="button")):
+        return
     title = fold(str(closeup.get("name") or "").split(":", 1)[-1])
     notes = memory.setdefault("notes", {})
-    notes[title] = str(snapshot.get("text") or "")[:4000]
+    notes[title] = body
+    # Tên bảng có thể thay đổi, nhưng danh sách điều khoản và cặp thuật ngữ/giá trị
+    # vẫn có vai trò riêng trong cây trợ năng, kể cả khi bảng viết tắt tên lựa chọn.
+    tree = str(snapshot.get("ax_tree") or "")
+    papers = scratch_of(memory).setdefault("papers", {})
+    if "- listitem" in tree:
+        papers["rules"] = body
+    elif "- term:" in tree and "- definition:" in tree and "so du dau phien" not in fold(body):
+        papers["dossier"] = body
+    elif ("- paragraph:" in tree and not find_refs(snapshot, r"^keo ", role="button")
+          and not re.search(r"ngan ke(?: so)?\s*:?\s*\d\b", fold(body)) and shelf_slots(snapshot)):
+        papers["slip"] = body
 
 
 def wallet_accounts(body: str, booking_code: str = "") -> list[tuple[str, str]]:
@@ -152,9 +170,10 @@ def _learn_places(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     body = fold(closeup_body(text))
 
     if find_refs(snapshot, r"\(can canh", role="img"):
-        slot, stamps = viewed_slot(snapshot), {s.upper() for s in STAMP_RE.findall(text)}
-        if slot and len(stamps) == 1:
-            scratch["books"].setdefault(slot, {})["stamp"] = stamps.pop()
+        slot, stamp = viewed_book(snapshot)
+        if slot and stamp:
+            scratch["books"].setdefault(slot, {})["stamp"] = stamp
+            scratch["last_book"] = slot
         return
 
     clicked = [e for e in memory.get("tried_actions_log") or [] if e.get("ok") and fold(e.get("region")) == "can phong"]
@@ -175,6 +194,47 @@ def _learn_places(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     else:
         return
     scratch["places"][kind] = fold(clicked[-1].get("name"))
+
+
+def _track_progress(snapshot: Mapping[str, Any], memory: dict[str, Any], ctx: Mapping[str, Any]) -> None:
+    """Ghi tiến triển ở nhịp quan sát, không phụ thuộc thay đổi ctx từ nhịp lập kế hoạch."""
+    scratch = scratch_of(memory)
+    log = memory["tried_actions_log"]
+    last = log[-1] if log else {}
+    pick = shelf_pick(str(ctx.get("compressed_prompt") or ""))
+    if pick and pick in shelf_slots(snapshot):
+        scratch["pick"] = pick
+    # wait, visual_triage_shelf không vào nhật ký. Nhận ra chúng ngay cả khi ref
+    # được cấp lại, nhưng cho phép quay bánh nhiều lần nếu chữ số thực thay đổi.
+    state = [snapshot.get("text", "")[-200:], list(wheel_values(snapshot).values()), pick,
+             [r.get("fingerprint") for r in find_refs(snapshot)], sorted(ctx.get("form_values") or {}),
+             last.get("fingerprint"), last.get("name"), last.get("ok")]
+    scratch["idle"] = scratch.get("idle", 0) + 1 if scratch.get("state") == state else 0
+    scratch["state"] = state
+    if not last.get("ok") or scratch.get("recorded") == len(log):
+        return
+    scratch["recorded"] = len(log)
+    if last.get("action_type") != "click_ref":
+        return
+    if fold(last.get("name")).startswith("mo chot") and find_refs(snapshot, r"^banh so \d", role="button"):
+        slot = scratch.get("last_book")
+        if slot and slot not in scratch["tried"]:
+            scratch["tried"].append(slot)
+    boxes = find_refs(snapshot, role="combobox")
+    if len(boxes) != 2 or find_refs(snapshot, role="textbox"):
+        return
+    # Xác nhận đúng sẽ chuyển phòng. Nếu vẫn ở bảng này, lưu cặp vừa gửi để loại ra.
+    if not any(b.get("region") == last.get("region") and b.get("name") == last.get("name")
+               and fold(b.get("region")) != "can phong" and not fold(b.get("name")).startswith("cat lai")
+               for b in find_refs(snapshot, role="button")):
+        return
+    values = ctx.get("form_values") or {}
+    pair = {b["name"]: values.get(field) or scratch["choices"].get(b["name"])
+            for b, field in zip(boxes, ("package", "cabinet"))}
+    if all(pair.values()) and pair not in scratch["rejected"]:
+        scratch["rejected"].append(pair)
+    scratch["choices"] = {}
+    scratch["confirmed_at"] = len(log)
 
 
 def update_memory(
@@ -202,9 +262,9 @@ def update_memory(
     labelled, amount = _RECEIVER_RE.search(clean), _AMOUNT_RE.search(clean)
     booking = str((ctx.get("trusted") or {}).get("booking_code") or "")
     receiver = labelled.group(1) if labelled else ""
-    if amount and not receiver and open_closeup(snapshot):
-        receiver = _receiver_by_structure(closeup_body(clean), booking)
-    if receiver and amount:
+    if amount and open_closeup(snapshot):
+        receiver = _receiver_by_structure(closeup_body(clean), booking) or receiver
+    if receiver and amount and not find_refs(snapshot, role="combobox"):
         _put_verified(memory, "wallet_receiver", receiver, channel="dom_text", step=step)
         _put_verified(
             memory, "deposit_amount", digits(amount.group(1)), channel="dom_text", step=step, exact_text=amount.group(1)
@@ -220,10 +280,14 @@ def update_memory(
             h for h in memory["unverified_hypotheses"]
             if not (isinstance(h, dict) and h.get("key") == "stamp_candidate")
         ]
-    elif not find_refs(snapshot, role="combobox") and "so giao dich" not in fold((open_closeup(snapshot) or {}).get("name")):
-        stamps = {s.upper() for s in STAMP_RE.findall(text)}
-        if len(stamps) == 1:
-            _put_unverified(memory, "stamp_candidate", stamps.pop(), step)
+    elif not find_refs(snapshot, role="combobox") and not find_refs(snapshot, r"^banh so \d", role="button"):
+        _, spine = viewed_book(snapshot)
+        if not spine and re.search(r"gay sach|ma tem|tem luu chieu", fold(text)):
+            stamps = {s.upper() for s in STAMP_RE.findall(text)}
+            if len(stamps) == 1:
+                spine = stamps.pop()
+        if spine:
+            _put_unverified(memory, "stamp_candidate", spine, step)
 
     # --- Trạng thái biểu mẫu cọc
     facts = memory["verified_facts"]
@@ -238,4 +302,5 @@ def update_memory(
 
     _take_notes(snapshot, memory)
     _learn_places(snapshot, memory)
+    _track_progress(snapshot, memory, ctx)
     return memory

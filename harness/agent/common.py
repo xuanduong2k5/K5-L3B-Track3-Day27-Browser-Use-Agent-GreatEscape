@@ -70,7 +70,7 @@ def fact_value(memory: Mapping[str, Any], key: str) -> str:
     """Giá trị của dữ kiện đã xác thực và còn hiệu lực theo khóa, rỗng nếu chưa có."""
     facts = memory.get("verified_facts")
     entry = facts.get(key) if isinstance(facts, Mapping) else None
-    if not isinstance(entry, Mapping) or entry.get("status") in ("needs_reverify", "unverified"):
+    if not isinstance(entry, Mapping) or entry.get("status") in ("needs_reverify", "unverified", "stale", "invalidated"):
         return ""
     return str(entry.get("value") or "")
 
@@ -106,12 +106,32 @@ def shelf_slots(snapshot: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return dict(zip(slots, buttons))
 
 
-def viewed_slot(snapshot: Mapping[str, Any]) -> str:
-    """Vị trí của ấn bản đang mở cận cảnh, rỗng nếu không có."""
-    if not find_refs(snapshot, r"\(can canh", role="img"):
-        return ""
-    found = set(re.findall(r"vi tri (\d+)\s*lc-", fold(closeup_body(str(snapshot.get("text") or "")))))
-    return found.pop() if len(found) == 1 else ""
+def viewed_book(snapshot: Mapping[str, Any]) -> tuple[str, str]:
+    """Ghép mã gáy với vị trí ngay trước nó, hoặc nhãn ảnh nếu chỉ có đúng một mã."""
+    image = only(find_refs(snapshot, r"\(can canh", role="img"))
+    if not image:
+        return "", ""
+    body = closeup_body(str(snapshot.get("text") or ""))
+    spine = re.search(r"vi tri (\d+)\s*(lc-\d+)\b", fold(body))
+    if spine:
+        return spine.group(1), spine.group(2).upper()
+    label = re.search(r"(\d+)\s*\(can canh", fold(image["name"]))
+    stamps = {s.upper() for s in STAMP_RE.findall(body)}
+    return (label.group(1), stamps.pop()) if label and len(stamps) == 1 else ("", "")
+
+
+def wheel_values(snapshot: Mapping[str, Any]) -> dict[int, int]:
+    """Giá trị output thực tế, kể cả sau khi quay giảm hoặc mở lại hộp."""
+    pairs = re.findall(r'status "banh so ([1-3])": "?(\d)\b', fold(snapshot.get("ax_tree")))
+    return {int(i): int(value) for i, value in pairs}
+
+
+def shelf_pick(prompt: str) -> str:
+    """Đọc riêng kết quả công cụ, không lấy lời dặn hay chữ trên trang làm kết quả."""
+    _, marker, block = prompt.partition("<route_and_tools>")
+    view = block.partition("</route_and_tools>")[0] if marker else prompt
+    match = re.search(r'"vision_shelf_result":\s*"SLOT_(\d+)\b', view)
+    return match.group(1) if match else ""
 
 
 def closeup_body(note: str) -> str:
@@ -122,7 +142,8 @@ def closeup_body(note: str) -> str:
 
 def new_scratch() -> dict[str, Any]:
     """Sổ nháp của một phòng: công dụng từng đồ vật, kết quả soi sách, lựa chọn và tổ hợp đã bị từ chối."""
-    return {"places": {}, "options": [], "books": {}, "tried": [], "target": "", "choices": {}, "rejected": [], "confirm_region": ""}
+    return {"places": {}, "papers": {}, "options": [], "books": {}, "tried": [],
+            "choices": {}, "rejected": [], "confirm_region": ""}
 
 
 def scratch_of(memory: dict[str, Any]) -> dict[str, Any]:

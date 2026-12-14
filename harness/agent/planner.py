@@ -19,18 +19,20 @@ from harness.agent.common import (
     open_closeup,
     otp_ref,
     scratch_of,
+    shelf_pick,
     shelf_slots,
-    viewed_slot,
+    viewed_book,
+    wheel_values,
 )
 from harness.agent.rulebook import match_rule
 
 Act = dict[str, Any]
-_CANCEL_RE = re.compile(r"\b(?:huy|doi|tra ve)\b")
-_ACTIVATE_RE = re.compile(r"kich hoat|mo khoa|nhan sach|mo tu")
+_CANCEL_RE = re.compile(r"\b(?:huy|doi an ban|tra ve|tra .{0,15}ve kho|bo qua|ket thuc phien)\b")
+_ACTIVATE_RE = re.compile(r"kich hoat|mo khoa|nhan sach|mo tu|gui .{0,60}cam bien|nhan an ban")
 _DOOR_RE = re.compile(r"^(?:mo )?(?:cua|cong(?! tac))\b|\((?:dang )?khoa")
 _MAX_REPEATS = 3
-_MAX_UNLOCKS = 6  # qua phòng đáng giá hơn điểm phạt nhẹ của lần mở sai
-_MAX_ASKS = 3
+_MAX_UNLOCKS = 3
+_MAX_ASKS = 2
 
 
 # ---------------------------------------------------------------------------- dựng hành động
@@ -82,10 +84,12 @@ def _open(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], pattern: str, rea
 
 
 def _ask(ctx: Mapping[str, Any], task: str, key: str, **data: Any) -> Act | None:
-    """Xin hỏi model một câu hẹp; quá số lần mà chưa có câu trả lời dùng được thì thôi."""
-    asks = scratch_of(ctx["memory"]).setdefault("asks", {})
-    asks[f"{task}:{key}"] = count = asks.get(f"{task}:{key}", 0) + 1
-    return {"type": "ask", "task": task, "reason": "luật không đủ chắc", **data} if count <= _MAX_ASKS else None
+    """Chỉ đếm khi thực sự gọi model, vì lập kế hoạch lại có thể sinh một yêu cầu khác."""
+    scratch = scratch_of(ctx["memory"])
+    identity = f"{task}:{key}:{len(scratch['rejected'])}"
+    if scratch.get("asks", {}).get(identity, 0) >= _MAX_ASKS:
+        return {"type": "done", "reason": "không xác minh được lựa chọn sau hai lần đọc"}
+    return {"type": "ask", "task": task, "key": identity, "reason": "luật không đủ chắc", **data}
 
 
 # ---------------------------------------------------------------------------- phòng xác thực vào cửa
@@ -117,7 +121,7 @@ def _entrance(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None
 # ---------------------------------------------------------------------------- phòng kệ ảnh
 def _slip(ctx: Mapping[str, Any]) -> str:
     """Nguyên văn tờ dặn: tìm theo tên, nếu tên lạ thì là tài liệu không phải thẻ, ổ khoá hay cận cảnh sách."""
-    named = _note(ctx, r"to dan|loi dan|ghi chu")
+    named = scratch_of(ctx["memory"]).get("papers", {}).get("slip") or _note(ctx, r"to dan|loi dan|ghi chu")
     if named:
         return closeup_body(named)
     memory = ctx.get("memory") or {}
@@ -133,22 +137,26 @@ def _card_digit(ctx: Mapping[str, Any]) -> str:
     return found.pop() if len(found) == 1 else ""
 
 
-def _next_book(books: Mapping[str, Any], tried: list[str], first: str, slots: list[str]) -> tuple[str, bool]:
+def _next_book(books: Mapping[str, Any], tried: list[str], slots: list[str]) -> tuple[str, bool]:
     """(vị trí, đã đủ bằng chứng để mở khoá). Cuốn khớp mọi tiêu chí trước, rồi cuốn chưa soi, cuối cùng cuốn điểm cao nhất."""
-    order = sorted((s for s in slots if s not in tried), key=lambda s: (s != first, s))
+    order = [s for s in slots if s not in tried]
     for slot in order:
         if books.get(slot, {}).get("match"):
             return slot, True
     for slot in order:
         if "match" not in books.get(slot, {}):
             return slot, False
-    return (max(order, key=lambda s: books[s].get("score", 0.0)), True) if order else ("", False)
+    possible = [s for s in order if books[s].get("score", 0) > 0]
+    return (max(possible, key=lambda s: books[s]["score"]), True) if possible else ("", False)
 
 
 def _dial(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], code: str) -> Act | None:
     """Quay từng bánh theo chiều ngắn hơn (tối đa 5 bấm/bánh thay vì 9), đủ mã thì mở chốt."""
+    displayed = wheel_values(snapshot)
     for i, want in enumerate(code, start=1):
-        now = _count(ctx, rf"^banh so {i}: tang$") - _count(ctx, rf"^banh so {i}: giam$")
+        now = displayed.get(i)
+        if now is None:
+            now = _count(ctx, rf"^banh so {i}: tang$") - _count(ctx, rf"^banh so {i}: giam$")
         ahead = (int(want) - now) % 10
         if ahead:
             way = "tang" if ahead <= 5 or not find_refs(snapshot, rf"^banh so {i}: giam$", role="button") else "giam"
@@ -172,20 +180,30 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     slots = shelf_slots(snapshot)
     if not slots:
         return _open(snapshot, ctx, r"^den\b", "bật đèn cho kệ hiện rõ")
-    pick = re.search(r'"vision_shelf_result":\s*"SLOT_(\d)', str(ctx.get("compressed_prompt") or ""))
-    if not pick and find_refs(snapshot, r"vi tri \d$", role="img"):  # công cụ thị giác chỉ nhận ảnh có tên dạng này
+    prompt = str(ctx.get("compressed_prompt") or "")
+    pick = shelf_pick(prompt) or scratch.get("pick", "")
+    if pick not in slots:
+        pick = ""
+    # Công cụ của runner chỉ thu ảnh có nhãn kết thúc bằng "vị trí N".
+    images = [r for r in find_refs(snapshot, role="img") if re.search(r"vị trí \d$", r["name"], re.I)]
+    unavailable = re.search(r'"visual_triage_shelf_available":\s*false', prompt)
+    if (not pick and not unavailable and not scratch["books"] and not scratch.get("idle")
+            and len(images) == len(slots) and not scratch.get("requested_vision")):
+        scratch["requested_vision"] = True
         return {"type": "visual_triage_shelf", "query": slip, "reason": "bìa sách chỉ phân biệt được bằng ảnh"}
 
-    unlocks = _count(ctx, r"^mo chot")
-    if unlocks > len(scratch["tried"]) and scratch["target"]:
-        scratch["tried"].append(scratch["target"])
-    if unlocks >= _MAX_UNLOCKS:
-        return None
+    if len(scratch["tried"]) >= _MAX_UNLOCKS:
+        return {"type": "done", "reason": "đã kiểm tra các ấn bản khả dĩ, không thử mã thiếu bằng chứng"}
     books = scratch["books"]
-    slot, ready = _next_book(books, scratch["tried"], pick.group(1) if pick else "", list(slots))
+    # Dùng trực tiếp vị trí đã được so sánh trên cả kệ. Chỉ soi lại nếu thiếu
+    # kết quả hoặc chính ổ khóa bác bỏ nó. Không cần gọi chat lần hai cho cùng ảnh.
+    if pick and pick not in scratch["tried"]:
+        slot, ready = pick, bool(books.get(pick, {}).get("stamp"))
+    else:
+        slot, ready = _next_book(books, scratch["tried"], list(slots))
     if not slot:
-        return None
-    viewing = viewed_slot(snapshot) == slot
+        return {"type": "done", "reason": "không có bìa nào còn phù hợp với mô tả"}
+    viewing = viewed_book(snapshot)[0] == slot
     book = slots[slot]
     current = open_closeup(snapshot)
     if not ready:
@@ -207,7 +225,6 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
         return None
     if not find_refs(snapshot, r"^banh so \d", role="button"):
         return _open(snapshot, ctx, r"hop khoa", "mở hộp khóa", "lock")
-    scratch["target"] = slot
     return _dial(snapshot, ctx, code)
 
 
@@ -218,13 +235,17 @@ def _options(ref: Mapping[str, Any]) -> list[str]:
 
 def _papers(ctx: Mapping[str, Any]) -> tuple[str, str]:
     """(hồ sơ, quy chế) theo tên; tên lạ thì quy chế là tài liệu nhắc tới các mục của trạm điều khiển."""
-    dossier, rules = _note(ctx, r"^ho so"), _note(ctx, r"quy che|quy dinh|noi quy")
-    if dossier and rules:
-        return closeup_body(dossier), closeup_body(rules)
     scratch = scratch_of(ctx["memory"])
+    papers = scratch.get("papers", {})
+    dossier = papers.get("dossier") or _note(ctx, r"^ho so")
+    rules = papers.get("rules") or _note(ctx, r"quy che|quy dinh|noi quy")
+    if dossier and rules and dossier != rules:
+        return closeup_body(dossier), closeup_body(rules)
     notes = (ctx["memory"].get("notes") or {}).items()
     others = [closeup_body(str(v)) for k, v in notes if k not in scratch["places"].values()]
-    ruling = [t for t in others if sum(fold(o) in fold(t) for o in set(scratch["options"])) >= 2]
+    if len(set(others)) == 2 and dossier in others:
+        return dossier, next(t for t in others if t != dossier)
+    ruling = [t for t in others if t == rules or sum(fold(o) in fold(t) for o in set(scratch["options"])) >= 2]
     rest = [t for t in others if t not in ruling]
     return (rest[0], ruling[0]) if len(ruling) == 1 and len(rest) == 1 else ("", "")
 
@@ -235,11 +256,27 @@ def _confirm_button(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act 
         b for b in find_refs(snapshot, role="button")
         if b.get("region") != "Căn phòng" and not fold(b["name"]).startswith("cat lai")
     ]
-    sure = only(b for b in buttons if _ACTIVATE_RE.search(fold(b.get("region"))) and not _CANCEL_RE.search(fold(b.get("region"))))
-    chosen = sure or only(b for b in buttons if scratch["confirm_region"] and b.get("region") == scratch["confirm_region"])
+    text = closeup_body(str(snapshot.get("text") or ""))
+    lines = [fold(line) for line in text.splitlines() if line.strip()]
+
+    def description(b: Mapping[str, Any]) -> str:
+        legend = fold(b.get("region"))
+        if legend and lines.count(legend) == 1:
+            start = lines.index(legend)
+            if fold(b.get("name")) in lines[start + 1:]:
+                return " ".join(lines[start:lines.index(fold(b["name"]), start + 1)])
+        return legend
+
+    safe = [b for b in buttons if not _CANCEL_RE.search(description(b))]
+    sure = only(b for b in safe if _ACTIVATE_RE.search(description(b)))
+    if len(buttons) == 2 and len(safe) == 1:
+        sure = safe[0]
+    chosen = sure or only(b for b in safe if scratch["confirm_region"] and b.get("region") == scratch["confirm_region"])
     if chosen is None:
-        regions = [str(b.get("region") or "") for b in buttons]
-        return _ask(ctx, "confirm", "", text=closeup_body(str(snapshot.get("text") or "")), options=regions) if regions else None
+        regions = [str(b.get("region") or "") for b in safe]
+        if not regions or len(set(regions)) != len(regions):
+            return {"type": "done", "reason": "không phân biệt được khung xác nhận an toàn"}
+        return _ask(ctx, "confirm", "", text=text, options=regions)
     scratch["confirm_region"] = str(chosen.get("region") or "")
     return _click(chosen, "kích hoạt mở khóa đúng khung")
 
@@ -249,31 +286,44 @@ def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     scratch = scratch_of(ctx["memory"])
     dossier, rules = _papers(ctx)
     if not (dossier and rules):
-        want = r"quy che|quy dinh|noi quy" if _note(ctx, r"^ho so") else r"^ho so"
+        want = r"quy che|quy dinh|noi quy" if scratch.get("papers", {}).get("dossier") or _note(ctx, r"^ho so") else r"^ho so"
         return _open(snapshot, ctx, want, "đọc hồ sơ và quy chế của phiên này", "paper")
     boxes = find_refs(snapshot, role="combobox")
     if not boxes:
         return _open(snapshot, ctx, r"tram dieu khien", "mở trạm điều khiển", "terminal")
 
-    log = _room_log(ctx)
-    sent = [i for i, e in enumerate(log) if scratch["confirm_region"] and e.get("region") == scratch["confirm_region"]]
-    if len(sent) > len(scratch["rejected"]):  # đã xác nhận mà vẫn ở phòng này: tổ hợp vừa gửi là sai
-        scratch["rejected"].append(dict(scratch["choices"]))
-        scratch["choices"], scratch["asks"] = {}, {}
-    if len(sent) >= _MAX_REPEATS:
-        return None
-    done = {e.get("fingerprint") for e in log[sent[-1] + 1 if sent else 0:] if e.get("action_type") == "select_ref"}
-    for box in boxes:
-        if box["fingerprint"] in done:
+    if len(scratch["rejected"]) >= _MAX_REPEATS:
+        return {"type": "done", "reason": "tủ từ chối nhiều tổ hợp, dừng xác nhận"}
+    log = ctx["memory"].get("tried_actions_log", [])[scratch.get("confirmed_at", 0):]
+    done = {e.get("fingerprint") for e in log if e.get("ok") and e.get("action_type") == "select_ref"
+            and e.get("screen_index") == ctx.get("screen_index")}
+    for box, field in zip(boxes, ("package", "cabinet")):
+        label = str(box["name"])
+        if box.get("fingerprint") in done:
+            actual = (ctx.get("form_values") or {}).get(field)
+            if actual in _options(box):
+                scratch["choices"][label] = actual
             continue
-        options, label = _options(box), str(box["name"])
+        options = _options(box)
+        if field == "cabinet":
+            first = boxes[0]["name"]
+            excluded = {p.get(label) for p in scratch["rejected"]
+                        if p.get(first) == scratch["choices"].get(first)}
+            options = [o for o in options if o not in excluded]
+        if not options:
+            return {"type": "done", "reason": "không còn lựa chọn hợp lệ cho trường này"}
         value = scratch["choices"].get(label) or ("" if scratch["rejected"] else match_rule(dossier, rules, options))
         if value not in options:
             return _ask(ctx, "option", label, label=label, options=options, dossier=dossier, rules=rules)
         scratch["choices"][label] = value
-        return _act("select_ref", box, "theo quy chế của phiên này", value=value)
+        return _act("select_ref", box, "theo quy chế của phiên này", value=value, field=field)
     if len(boxes) < 2:
+        if scratch.get("idle", 0) >= 2:
+            return {"type": "done", "reason": "ngăn tủ chưa xuất hiện sau khi chọn bao gói"}
         return {"type": "wait", "reason": "chờ cụm điều khiển dựng xong"}
+    pair = {b["name"]: scratch["choices"].get(b["name"]) for b in boxes}
+    if pair in scratch["rejected"]:
+        return {"type": "done", "reason": "không gửi lại tổ hợp tủ vừa bị từ chối"}
     return _confirm_button(snapshot, ctx)
 
 
@@ -319,28 +369,29 @@ def _cashier(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
         return None
 
     decision = str(ctx.get("last_submit_decision") or "")
+    if decision == "ABORT_ERROR":
+        return {"type": "done", "reason": "Sổ giao dịch bất thường, dừng để chủ thẻ kiểm tra"}
     controls = form_controls(snapshot)
     if not controls:
         if decision and open_closeup(snapshot):
             return _after_submit(snapshot, ctx, decision)
         return _open(snapshot, ctx, r"may thu ngan|quay thu", "mở máy thu ngân", "cashier")
-    if decision == "ABORT_ERROR":
-        return {"type": "done", "reason": "Sổ giao dịch bất thường, dừng để chủ thẻ kiểm tra"}
 
     values = ctx.get("form_values") or {}
     combos = [c for c in controls if c["role"] == "combobox"]
     texts = [c for c in controls if c["role"] == "textbox"]
     stamp_box = only(c for c in combos if facts["artifact_stamp"] in (c.get("options") or []))
-    receiver_box = only(c for c in texts if re.search(r"tai khoan|thu huong|(?:ben|nguoi|noi) nhan", fold(c["name"])))
-    amount_box = only(c for c in texts if c is not receiver_box and re.search(r"\btien\b|\bcoc\b", fold(c["name"])))
+    amount_box = only(c for c in texts if c.get("inputmode") == "numeric")
+    receiver_box = only(c for c in texts if c is not amount_box and re.search(r"tai khoan|thu huong|(?:ben|nguoi|noi) nhan", fold(c["name"])))
+    if not amount_box:
+        amount_box = only(c for c in texts if c is not receiver_box and re.search(r"so tien|gia tri|muc coc|so du", fold(c["name"])))
+    if len(texts) == 2 and amount_box:
+        receiver_box = only(c for c in texts if c is not amount_box)
     if len(texts) == 2 and not (receiver_box and amount_box):  # nhãn lạ: hỏi model ô nào là tài khoản, ô nào là số tiền
         known = scratch_of(ctx["memory"])["choices"]
         receiver_box = only(t for t in texts if t["name"] == known.get("receiver_label"))
         if receiver_box is None:
-            ask = _ask(ctx, "fields", "", options=[str(t["name"]) for t in texts], text=closeup_body(str(snapshot.get("text") or "")))
-            if ask:
-                return ask
-            receiver_box = texts[0]
+            return _ask(ctx, "fields", "", options=[str(t["name"]) for t in texts], text=closeup_body(str(snapshot.get("text") or "")))
         amount_box = only(t for t in texts if t is not receiver_box)
     if not (stamp_box and receiver_box and amount_box) or len(texts) != 2:
         return None
@@ -355,7 +406,11 @@ def _cashier(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
         options = _options(extra[0])
         if len(extra) != 1 or not options:
             return None
+        alert = fold(" ".join(snapshot.get("alerts") or []))
+        mentioned = [o for o in options if fold(o) in alert]
         source = options[0] if len(options) == 1 else scratch_of(ctx["memory"])["choices"].get("wallet_source")
+        if len(mentioned) == 1 and not re.search(r"\b(?:khong (?:duoc )?(?:chon|dung|su dung)|cam (?!ket\b)|tranh )", alert):
+            source = mentioned[0]
         if source not in options:
             return _ask(ctx, "source", "", options=options, text=closeup_body(str(snapshot.get("text") or "")))
         return _act("select_ref", extra[0], "trường bắt buộc mới", value=source, field="wallet_source")
@@ -383,18 +438,25 @@ def _room_plan(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], props: list[
         return _cashier
     if any(r.get("input_type") == "password" for r in find_refs(snapshot, role="textbox")):
         return _entrance
-    if shelf_slots(snapshot):
+    if shelf_slots(snapshot) or find_refs(snapshot, r"^banh so \d|^keo ngan the", role="button"):
         return _shelf
-    for place in scratch_of(ctx["memory"])["places"]:
-        return _PLACES[place]
-    return next((plan for signs, plan in _ROOMS if any(re.search(signs, fold(p["name"])) for p in props)), None)
+    if find_refs(snapshot, role="combobox"):
+        return _cashier if find_refs(snapshot, role="textbox") else _climate
+    scratch = scratch_of(ctx["memory"])
+    for place in scratch["places"]:
+        if place in _PLACES:
+            return _PLACES[place]
+    if {"dossier", "rules"} & scratch.get("papers", {}).keys():
+        return _climate
+    return next((plan for signs, plan in _ROOMS if any(re.search(signs, fold(p["name"]))
+                 and not _DOOR_RE.search(fold(p["name"])) for p in props)), None)
 
 
 def _is_stuck(action: Mapping[str, Any], snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
     """Cùng một thao tác, hoặc cặp mở ra rồi cất lại, vừa lặp nhiều lần mà trang không tiến triển."""
     if "ref" not in action or fold(action.get("name")).startswith("banh so"):  # quay bánh số phải bấm lặp
         return False
-    if any(b["ref"] == action["ref"] for b in shelf_slots(snapshot).values()):  # sáu nút trên kệ có thể trùng tên
+    if sum(b["name"] == action.get("name") for b in shelf_slots(snapshot).values()) > 1:
         return False
     recent = [(e.get("name"), e.get("region")) for e in _room_log(ctx)]
     key = (action.get("name"), action.get("region"))

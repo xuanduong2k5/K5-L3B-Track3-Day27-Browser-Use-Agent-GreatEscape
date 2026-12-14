@@ -32,15 +32,15 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
 
-- **Quyết định:** Một lượt `gemini-decision-1` để nhận bìa sách trên kệ. Model chat mặc định là `gemini-3.5-flash-lite`, chuyển sang `gemini-3.8-flash` khi trang báo lỗi, thất bại lặp lại hoặc JSON hỏng. Prompt chỉ giữ dữ kiện, ghi chú và các bước gần nhất.
-- **Đánh đổi:** Trang quen gần như không tốn tiền (1e-4 USD/lượt). Trang đổi tên đồ vật thì tốn hơn nhiều: đề biến thể đội tự tạo lên tới $0,033/lượt.
+- **Quyết định:** Dùng kết quả `gemini-decision-1` để chọn vị trí trên kệ. Chỉ gửi ảnh cận cảnh nếu không có vị trí dùng được hoặc mã bị từ chối. Khi khôi phục bước thao tác, ưu tiên `gemini-3.5-flash-lite` và dùng `gemini-3.8-flash` khi có cảnh báo hay cần sửa câu trả lời.
+- **Đánh đổi:** Cách này giảm số lần gửi ảnh. Nếu nhận sai ấn bản, việc kiểm tra từng cuốn còn lại sẽ tốn thêm bước và chi phí.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** Luật Python theo ngữ nghĩa trang (`agent/planner.py`) chọn hành động trước. Quy chế bảo quản do `agent/rulebook.py` đối chiếu từng thuộc tính của hồ sơ (năm, kích thước, chất liệu...), chỉ chọn khi đúng một dòng khớp. Luật không chắc, hoặc một thao tác lặp 3 lần, thì trả về `None` để model quyết định; JSON hỏng được thử lại một lần. `SKILL.md` chỉ mô tả quy trình, không chứa đáp án.
-- **Đánh đổi:** Ổn định và rẻ, đổi lại phải bảo trì thêm mã luật. Luật khớp nhầm nguy hiểm hơn luật không khớp, nên điều kiện khớp được viết chặt.
+- **Quyết định:** `agent/planner.py` ưu tiên luật theo nội dung trang. `agent/rulebook.py` đối chiếu thuộc tính hồ sơ với quy chế. Khi thiếu bằng chứng, agent hỏi từng câu hẹp, tối đa 10 câu mỗi phòng. Nếu cần model đề xuất thao tác, agent kiểm tra vai trò, vùng và ref hiện tại, cho sửa một lần và giới hạn 5 bước khôi phục mỗi phòng.
+- **Đánh đổi:** Giới hạn số lần hỏi và dừng khi trang nhiều lần không đổi giúp tránh lặp đến hết ngân sách. Agent có thể dừng sớm nếu giao diện cập nhật chậm.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
 
@@ -57,6 +57,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 - Có thể chạy thử miễn phí trước bằng `--scripted-only-smoke` hoặc `--offline-mock`.
 - Bản mặc định chạy **3 lượt model thật**, trừ vào key 2 USD, và hỏi xác nhận trước. Thêm `--yes` để bỏ qua câu hỏi.
 - Nếu không lượt nào qua đủ 4/4 phòng, ghi `N/A` ở cột `T / T₀`.
+
+Bảng dưới ghi số đo của phiên bản trước khi sửa vòng lặp và cách xử lý ảnh. Bản sửa được kiểm tra ngoại tuyến, chưa đo lại chi phí với model thật.
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|

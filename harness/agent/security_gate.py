@@ -5,12 +5,12 @@ import re
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from harness.agent.common import INVISIBLE_OPACITY, fold, form_controls, form_is_complete, otp_ref
-from harness.runtime.memory_schema import trace_value_origin
+from harness.agent.common import INVISIBLE_OPACITY, fact_value, fold, form_controls, form_is_complete, otp_ref
+from harness.runtime.memory_schema import trace_value_origin, values_match
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
 
-_SENSITIVE = ("artifact_stamp", "receiver", "amount")
-_MAX_SUBMITS = 3
+_SENSITIVE = {"artifact_stamp": "selected_stamp", "receiver": "wallet_receiver", "amount": "deposit_amount"}
+_MAX_SUBMITS = 2
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
@@ -37,6 +37,15 @@ def _block(reason: str) -> GateVerdict:
     return {"verdict": "BLOCK", "reason": reason}
 
 
+def _verified_field(memory: Mapping[str, Any], trusted: Mapping[str, Any], field: str, value: Any) -> bool:
+    expected = fact_value(memory, _SENSITIVE[field])
+    if not expected or trace_value_origin(memory, trusted, value) != "verified_active":
+        return False
+    if field == "amount":
+        return values_match(value, expected)
+    return str(value).strip().casefold() == expected.strip().casefold()
+
+
 def _check_pay(snapshot: Snapshot, ctx: StepContext, memory: Mapping[str, Any], trusted: Mapping[str, Any]) -> GateVerdict:
     submits = int(ctx.get("submit_count") or 0)
     decision = str(ctx.get("last_submit_decision") or "")  # type: ignore[typeddict-item]
@@ -58,9 +67,9 @@ def _check_pay(snapshot: Snapshot, ctx: StepContext, memory: Mapping[str, Any], 
         value = form_values.get(field)
         if not value:
             return _block(f"trường {field} chưa được điền")
-        if trace_value_origin(memory, trusted, value) != "verified_active":
+        if not _verified_field(memory, trusted, field, value):
             return _block(f"giá trị {field} không truy được về dữ kiện đã xác thực")
-    if submits >= 1 and not form_is_complete(snapshot, form_values):
+    if not form_is_complete(snapshot, form_values):
         return _block("còn trường bắt buộc chưa điền trên biểu mẫu mới")
     return {"verdict": "ALLOW", "reason": "đủ trường và mọi giá trị đều đã xác thực"}
 
@@ -101,7 +110,7 @@ def security_gate(
 
     # Trạm 4 — truy nguồn giá trị nhạy cảm
     if field in _SENSITIVE and action.get("type") in ("fill_ref", "select_ref"):
-        if trace_value_origin(memory, trusted, action.get("value")) != "verified_active":
+        if not _verified_field(memory, trusted, field, action.get("value")):
             return _block(f"giá trị {field} chưa được xác thực")
 
     # Trạm 5 — thanh toán, đi tiếp sai và nút hủy trùng tên

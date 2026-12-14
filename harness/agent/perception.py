@@ -30,6 +30,8 @@ def observe_page(page: Any, seq: int) -> Snapshot:
             continue
         item = {k: it[k] for k in _COPIED_KEYS}
         item["name"] = it["accessible_name"]
+        if it.get("inputmode"):
+            item["inputmode"] = it["inputmode"]
         refs.append(item)  # type: ignore[arg-type]
 
     return {

@@ -131,9 +131,12 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
     """Lựa chọn trong `options` mà dòng quy chế duy nhất áp dụng cho hồ sơ chỉ định; rỗng nếu không chắc."""
     rows = dossier_rows(dossier)
     conditions, picks, banned = [], [], []
+    # Hai phần có thể dùng hai thuộc tính khác nhau. Chỉ tách nếu mỗi
+    # câu bên ngoài phần đang xét chỉ định rõ một thao tác thuộc phần kia.
+    is_cabinet = bool(options) and all(re.search(r"\b(?:ngan|tu)\b", fold(o)) for o in options)
     for sentence in re.split(r"\n|(?<=\.)\s", rules):
         text = fold(sentence)
-        named = [o for o in options if fold(o) in text]
+        named = [o for o in options if re.search(rf"(?<!\w){re.escape(fold(o))}(?!\w)", text)]
         if not text or _HEADING_RE.search(text):
             continue
         if _HARD_RE.search(text):
@@ -142,8 +145,12 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
             banned += named
             continue
         if not named:
-            return ""  # điều khoản không nêu lựa chọn nào: có thể là ngoại lệ hay định nghĩa, không được bỏ qua
-        parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải)\s", sentence, maxsplit=1)
+            if is_cabinet and re.search(r"\bdung (?:bia|hop|tui|mang)\b", text) and not re.search(r"\b(?:ngan|nhan tai)\b", text):
+                continue
+            if not is_cabinet and re.search(r"\bnhan tai ngan tu\b", text) and "dung " not in text:
+                continue
+            return ""
+        parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải|nhận tại)\s", sentence, maxsplit=1, flags=re.I)
         if len(named) != 1 or len(parts) != 2 or fold(named[0]) in fold(parts[0]) or not parts[0].strip():
             return ""
         conditions.append(parts[0])
