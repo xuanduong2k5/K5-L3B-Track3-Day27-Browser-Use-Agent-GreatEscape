@@ -27,6 +27,8 @@ def _resolve(snapshot: Snapshot, action: Action) -> tuple[RefItem | None, Execut
     if len(twins) > 1:
         region = str(action.get("region") or "")
         twins = [r for r in twins if region and r.get("region") == region]
+        if len(twins) > 1 and item in twins:  # cùng tên cùng vùng: `ref` đã chỉ đích danh
+            twins = [item]
         if len(twins) != 1:
             return None, _fail("AMBIGUOUS_TARGET", f"có nhiều «{item.get('name')}», cần chỉ rõ region")
     return twins[0], None

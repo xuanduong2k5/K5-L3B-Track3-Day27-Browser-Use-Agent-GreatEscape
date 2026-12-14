@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from harness.agent.planner import plan_by_rules
-from harness.agent.solver import answer
+from harness.agent.solver import answer, safe_chat
 from harness.runtime.types import Snapshot, StepContext
 
 _VALID_TYPES = {
@@ -37,7 +37,8 @@ def run_agent_step(
     system_prompt = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     for model in (str(route.get("model") or ""), _STRONGER_MODEL):
-        resp = llm_tools["call_chat"](
+        resp = safe_chat(
+            llm_tools,
             system_prompt=system_prompt,
             user_text=user_text,
             model=model,

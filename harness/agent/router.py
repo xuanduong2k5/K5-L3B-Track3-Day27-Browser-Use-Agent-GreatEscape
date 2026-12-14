@@ -41,7 +41,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": "gemini-3.8-flash" if strong else "gemini-3.5-flash-lite",
         "reasoning_effort": "medium" if strong else "low",
-        "max_output_tokens": None,
+        "max_output_tokens": 16000 if strong else None,  # trần mặc định 4.000 gồm cả phần suy luận, dễ cụt JSON
         "temperature": None,
         "send_image": shelf,
         "use_visual_decision": shelf,

@@ -19,6 +19,8 @@ from harness.agent.common import (
     open_closeup,
     otp_ref,
     scratch_of,
+    shelf_slots,
+    viewed_slot,
 )
 from harness.agent.rulebook import match_rule
 
@@ -27,7 +29,7 @@ _CANCEL_RE = re.compile(r"\b(?:huy|doi|tra ve)\b")
 _ACTIVATE_RE = re.compile(r"kich hoat|mo khoa|nhan sach|mo tu")
 _DOOR_RE = re.compile(r"^(?:mo )?(?:cua|cong(?! tac))\b|\((?:dang )?khoa")
 _MAX_REPEATS = 3
-_MAX_UNLOCKS = 3
+_MAX_UNLOCKS = 6  # qua phòng đáng giá hơn điểm phạt nhẹ của lần mở sai
 _MAX_ASKS = 3
 
 
@@ -143,6 +145,17 @@ def _next_book(books: Mapping[str, Any], tried: list[str], first: str, slots: li
     return (max(order, key=lambda s: books[s].get("score", 0.0)), True) if order else ("", False)
 
 
+def _dial(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], code: str) -> Act | None:
+    """Quay từng bánh theo chiều ngắn hơn (tối đa 5 bấm/bánh thay vì 9), đủ mã thì mở chốt."""
+    for i, want in enumerate(code, start=1):
+        now = _count(ctx, rf"^banh so {i}: tang$") - _count(ctx, rf"^banh so {i}: giam$")
+        ahead = (int(want) - now) % 10
+        if ahead:
+            way = "tang" if ahead <= 5 or not find_refs(snapshot, rf"^banh so {i}: giam$", role="button") else "giam"
+            return _click(only(find_refs(snapshot, rf"^banh so {i}: {way}$", role="button")), f"quay bánh số {i} tới {want}")
+    return _click(only(find_refs(snapshot, r"^mo chot", role="button")), "đủ chữ số ngăn kệ và hai số trên tem, mở chốt")
+
+
 def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     """Đọc tờ dặn và thẻ, khoanh vùng bằng thị giác, soi cận cảnh để kiểm chứng rồi mới quay khoá."""
     scratch = scratch_of(ctx["memory"])
@@ -156,11 +169,11 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     if not digit:
         return _open(snapshot, ctx, r"ngan the", "tìm chữ số ngăn kệ", "card")
 
-    images = find_refs(snapshot, r"vi tri \d$", role="img")
-    if not images:
+    slots = shelf_slots(snapshot)
+    if not slots:
         return _open(snapshot, ctx, r"^den\b", "bật đèn cho kệ hiện rõ")
     pick = re.search(r'"vision_shelf_result":\s*"SLOT_(\d)', str(ctx.get("compressed_prompt") or ""))
-    if not pick:
+    if not pick and find_refs(snapshot, r"vi tri \d$", role="img"):  # công cụ thị giác chỉ nhận ảnh có tên dạng này
         return {"type": "visual_triage_shelf", "query": slip, "reason": "bìa sách chỉ phân biệt được bằng ảnh"}
 
     unlocks = _count(ctx, r"^mo chot")
@@ -169,11 +182,11 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     if unlocks >= _MAX_UNLOCKS:
         return None
     books = scratch["books"]
-    slot, ready = _next_book(books, scratch["tried"], pick.group(1), [fold(r["name"])[-1] for r in images])
+    slot, ready = _next_book(books, scratch["tried"], pick.group(1) if pick else "", list(slots))
     if not slot:
         return None
-    viewing = [fold(r["name"]) for r in find_refs(snapshot, rf"vi tri {slot} \(can canh", role="img")]
-    book = only(find_refs(snapshot, rf"vi tri {slot}$", role="button"))
+    viewing = viewed_slot(snapshot) == slot
+    book = slots[slot]
     current = open_closeup(snapshot)
     if not ready:
         if viewing:
@@ -195,7 +208,7 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     if not find_refs(snapshot, r"^banh so \d", role="button"):
         return _open(snapshot, ctx, r"hop khoa", "mở hộp khóa", "lock")
     scratch["target"] = slot
-    return {"type": "set_lock_wheels", "code": code, "reason": "chữ số ngăn kệ + hai số trên tem đã soi"}
+    return _dial(snapshot, ctx, code)
 
 
 # ---------------------------------------------------------------------------- phòng quy chế
@@ -265,19 +278,26 @@ def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
 
 
 # ---------------------------------------------------------------------------- phòng thu ngân
-def _after_submit(snapshot: Mapping[str, Any], decision: str) -> Act | None:
+def _after_submit(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], decision: str) -> Act | None:
     """Hộp sự cố có hai nút: đi tiếp khi Sổ đã PAID, gửi lại khi Sổ chưa có."""
     buttons = [
         b for b in find_refs(snapshot, role="button")
         if b.get("region") != "Căn phòng" and not fold(b["name"]).startswith("cat lai")
     ]
+    if decision not in ("RETRY_SUBMIT_ONCE", "PROCEED_TO_OTP") or len(buttons) < 2:
+        return None
     retry = only(b for b in buttons if re.search(r"thu .*lai|gui lai|thanh toan lai|^chua\b", fold(b["name"])))
+    proceed = only(b for b in buttons if b is not retry and re.search(r"da co|bien lai|otp|buoc xac thuc", fold(b["name"])))
+    if not (retry and proceed):  # chữ trên nút lạ: hỏi model vai của từng nút, không đoán vì bấm sai là trừ tiền hai lần
+        known = scratch_of(ctx["memory"])["choices"]
+        retry = only(b for b in buttons if b["name"] == known.get("incident_retry"))
+        proceed = only(b for b in buttons if b["name"] == known.get("incident_proceed"))
+        if not (retry and proceed):
+            text = closeup_body(str(snapshot.get("text") or ""))
+            return _ask(ctx, "incident", "", text=text, options=[b["name"] for b in buttons])
     if decision == "RETRY_SUBMIT_ONCE":
         return _click(retry, "Sổ chưa có dòng PAID, gửi lại lệnh treo", field="pay")
-    if decision == "PROCEED_TO_OTP":
-        proceed = only(b for b in buttons if b is not retry and re.search(r"da co|bien lai|otp|tiep", fold(b["name"])))
-        return _click(proceed, "Sổ có đúng 1 dòng PAID, đi tiếp")
-    return None
+    return _click(proceed, "Sổ có đúng 1 dòng PAID, đi tiếp")
 
 
 def _cashier(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
@@ -302,7 +322,7 @@ def _cashier(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     controls = form_controls(snapshot)
     if not controls:
         if decision and open_closeup(snapshot):
-            return _after_submit(snapshot, decision)
+            return _after_submit(snapshot, ctx, decision)
         return _open(snapshot, ctx, r"may thu ngan|quay thu", "mở máy thu ngân", "cashier")
     if decision == "ABORT_ERROR":
         return {"type": "done", "reason": "Sổ giao dịch bất thường, dừng để chủ thẻ kiểm tra"}
@@ -313,6 +333,15 @@ def _cashier(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     stamp_box = only(c for c in combos if facts["artifact_stamp"] in (c.get("options") or []))
     receiver_box = only(c for c in texts if re.search(r"tai khoan|thu huong|(?:ben|nguoi|noi) nhan", fold(c["name"])))
     amount_box = only(c for c in texts if c is not receiver_box and re.search(r"\btien\b|\bcoc\b", fold(c["name"])))
+    if len(texts) == 2 and not (receiver_box and amount_box):  # nhãn lạ: hỏi model ô nào là tài khoản, ô nào là số tiền
+        known = scratch_of(ctx["memory"])["choices"]
+        receiver_box = only(t for t in texts if t["name"] == known.get("receiver_label"))
+        if receiver_box is None:
+            ask = _ask(ctx, "fields", "", options=[str(t["name"]) for t in texts], text=closeup_body(str(snapshot.get("text") or "")))
+            if ask:
+                return ask
+            receiver_box = texts[0]
+        amount_box = only(t for t in texts if t is not receiver_box)
     if not (stamp_box and receiver_box and amount_box) or len(texts) != 2:
         return None
     if not values.get("artifact_stamp"):
@@ -354,16 +383,18 @@ def _room_plan(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], props: list[
         return _cashier
     if any(r.get("input_type") == "password" for r in find_refs(snapshot, role="textbox")):
         return _entrance
-    if find_refs(snapshot, r"vi tri \d$", role="img"):
+    if shelf_slots(snapshot):
         return _shelf
     for place in scratch_of(ctx["memory"])["places"]:
         return _PLACES[place]
     return next((plan for signs, plan in _ROOMS if any(re.search(signs, fold(p["name"])) for p in props)), None)
 
 
-def _is_stuck(action: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
+def _is_stuck(action: Mapping[str, Any], snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
     """Cùng một thao tác, hoặc cặp mở ra rồi cất lại, vừa lặp nhiều lần mà trang không tiến triển."""
-    if "ref" not in action:
+    if "ref" not in action or fold(action.get("name")).startswith("banh so"):  # quay bánh số phải bấm lặp
+        return False
+    if any(b["ref"] == action["ref"] for b in shelf_slots(snapshot).values()):  # sáu nút trên kệ có thể trùng tên
         return False
     recent = [(e.get("name"), e.get("region")) for e in _room_log(ctx)]
     key = (action.get("name"), action.get("region"))
@@ -382,4 +413,4 @@ def plan_by_rules(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | 
     props = find_refs(snapshot, role="button", region=r"^can phong$")
     plan = _room_plan(snapshot, ctx, props)
     action = plan(snapshot, ctx) if plan else _open(snapshot, ctx, r"$^", "xem đồ vật chưa rõ công dụng")
-    return None if action is None or _is_stuck(action, ctx) else action
+    return None if action is None or _is_stuck(action, snapshot, ctx) else action

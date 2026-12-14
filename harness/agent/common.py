@@ -88,6 +88,32 @@ def form_is_complete(snapshot: Mapping[str, Any], form_values: Mapping[str, Any]
     )
 
 
+def shelf_slots(snapshot: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """{vị trí: nút chọn} của kệ ảnh. Ghép nút với ảnh theo thứ tự trong cùng vùng, nên đổi chữ trên nút không ảnh hưởng."""
+    regions: dict[str, list[dict[str, Any]]] = {}
+    for r in find_refs(snapshot, role="img"):
+        if fold(r.get("region")) != "can phong" and "(can canh" not in fold(r.get("name")):
+            regions.setdefault(str(r.get("region") or ""), []).append(r)
+    region, images = max(regions.items(), key=lambda kv: len(kv[1]), default=("", []))
+    buttons = [
+        b for b in find_refs(snapshot, role="button")
+        if str(b.get("region") or "") == region and not fold(b["name"]).startswith(CLOSE_PREFIX)
+    ]
+    if len(images) < 4 or len(buttons) != len(images):
+        return {}
+    tails = [m.group(1) if (m := re.search(r"(\d+)$", fold(r["name"]))) else "" for r in images]
+    slots = tails if len(set(tails)) == len(images) and "" not in tails else [str(i) for i in range(1, len(images) + 1)]
+    return dict(zip(slots, buttons))
+
+
+def viewed_slot(snapshot: Mapping[str, Any]) -> str:
+    """Vị trí của ấn bản đang mở cận cảnh, rỗng nếu không có."""
+    if not find_refs(snapshot, r"\(can canh", role="img"):
+        return ""
+    found = set(re.findall(r"vi tri (\d+)\s*lc-", fold(closeup_body(str(snapshot.get("text") or "")))))
+    return found.pop() if len(found) == 1 else ""
+
+
 def closeup_body(note: str) -> str:
     """Phần chữ của riêng cận cảnh, bỏ tên phòng và tên đồ vật phía trước nút «Cất lại»."""
     head, sep, body = note.rpartition("✕ Cất lại")

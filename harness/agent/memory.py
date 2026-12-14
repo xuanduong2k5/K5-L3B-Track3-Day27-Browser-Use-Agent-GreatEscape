@@ -14,6 +14,7 @@ from harness.agent.common import (
     new_scratch,
     open_closeup,
     scratch_of,
+    viewed_slot,
 )
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
@@ -129,7 +130,14 @@ def wallet_accounts(body: str, booking_code: str = "") -> list[tuple[str, str]]:
 
 
 def _receiver_by_structure(body: str, booking_code: str) -> str:
-    """Tài khoản nhận khi nhãn bị đổi tên: chỉ nhận khi Khay ví có đúng một tài khoản ứng viên."""
+    """Tài khoản nhận khi nhãn hoặc dạng mã lạ: dòng đứng giữa số dư và mức cọc, hoặc tài khoản ứng viên duy nhất."""
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip() and fold(ln) not in ("copy", "sao chep")]
+    start = next((i for i, ln in enumerate(lines) if fold(ln).startswith("so du")), None)
+    end = next((i for i, ln in enumerate(lines) if fold(ln).startswith("muc coc")), None)
+    if start is not None and end is not None:
+        between = lines[start + 2:end]  # bỏ nhãn số dư và giá trị của nó
+        if len(between) == 2 and between[1] != booking_code and re.search(r"\d", between[1]):
+            return between[1]
     found = wallet_accounts(body, booking_code)
     return found[0][1] if len(found) == 1 else ""
 
@@ -143,11 +151,10 @@ def _learn_places(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     text = str(snapshot.get("text") or "")
     body = fold(closeup_body(text))
 
-    shown = [m for r in find_refs(snapshot, r"can canh", role="img") if (m := re.search(r"vi tri (\d)\b", fold(r["name"])))]
-    if shown:
-        stamps = {s.upper() for s in STAMP_RE.findall(text)}
-        if len(shown) == 1 and len(stamps) == 1:
-            scratch["books"].setdefault(shown[0].group(1), {})["stamp"] = stamps.pop()
+    if find_refs(snapshot, r"\(can canh", role="img"):
+        slot, stamps = viewed_slot(snapshot), {s.upper() for s in STAMP_RE.findall(text)}
+        if slot and len(stamps) == 1:
+            scratch["books"].setdefault(slot, {})["stamp"] = stamps.pop()
         return
 
     clicked = [e for e in memory.get("tried_actions_log") or [] if e.get("ok") and fold(e.get("region")) == "can phong"]

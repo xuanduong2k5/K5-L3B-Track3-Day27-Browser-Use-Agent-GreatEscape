@@ -18,36 +18,54 @@ _SYSTEM = (
 )
 
 
+_MAX_TOKENS = 16000  # trần mặc định 4.000 gồm cả phần suy luận, dễ làm JSON bị cụt
+
+
+def safe_chat(llm_tools: Mapping[str, Callable[..., Any]], **request: Any) -> Mapping[str, Any]:
+    """Gọi model; câu trả lời rỗng hoặc JSON cụt chỉ làm hỏng một câu hỏi, không làm hỏng cả phòng."""
+    try:
+        return llm_tools["call_chat"](**request)
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ != "LLMContentError":
+            raise
+        return {}
+
+
 def _ask(llm_tools: Mapping[str, Callable[..., Any]], text: str, *, model: str, effort: str, image: bool) -> Mapping[str, Any]:
-    resp = llm_tools["call_chat"](
-        system_prompt=_SYSTEM, user_text=text, model=model, reasoning_effort=effort, send_image=image
+    resp = safe_chat(
+        llm_tools, system_prompt=_SYSTEM, user_text=text, model=model, reasoning_effort=effort,
+        send_image=image, max_output_tokens=_MAX_TOKENS,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
     return parsed if isinstance(parsed, Mapping) else {}
 
 
 def _book(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
-    """Đối chiếu từng tiêu chí trong lời dặn với ảnh cận cảnh đang mở."""
+    """Mô tả bìa trước, đối chiếu lời dặn sau: model không bị lời dặn dẫn dắt khi nhìn ảnh."""
     got = _ask(
         llm_tools,
-        f"Lời dặn (mô tả ấn bản cần lấy):\n{task['request']}\n\n"
-        f"Ảnh chụp màn hình đang mở cận cảnh ấn bản ở vị trí {task['slot']} "
-        "(kệ xếp 2 hàng x 3 cột, vị trí 1-3 ở hàng trên, 4-6 ở hàng dưới, đếm từ trái sang).\n"
-        "Tách lời dặn thành từng tiêu chí, kể cả tiêu chí phủ định (không bị..., chưa...). Với mỗi tiêu chí, ghi điều "
-        "THẤY ĐƯỢC trên bìa rồi mới kết luận. Các ấn bản trên kệ cố ý gần giống nhau: lệch một chi tiết so với lời dặn "
-        "(sắc màu, biểu tượng, vị trí, tình trạng dấu niêm phong...) là KHÔNG khớp. Tình trạng nguyên vẹn hay hư hại chỉ "
-        "xét theo đúng điều lời dặn yêu cầu, không tự mặc định.\n"
-        'Trả JSON: {"tieu_chi": [{"yeu_cau": "...", "thay": "...", "khop": true}], "khop_tat_ca": true, "diem": 0-100}',
+        "Ảnh chụp màn hình đang mở cận cảnh MỘT ấn bản (ảnh bìa ở bên trái).\n"
+        "Nếu có bảng chữ nền tối ở góc trên bên trái thì nó CHE MỜ phần trên của bìa: màu bìa phải đọc ở phần dưới không bị che, "
+        "và không suy đoán về thứ nằm sau bảng.\n"
+        "Bước 1: chỉ nhìn ảnh, ghi màu bìa (gọi đúng sắc: đỏ, xanh lá/lục, xanh dương/lam, nâu, đen...), biểu tượng ở giữa, "
+        "dấu niêm phong (có không, màu, còn nguyên hay vỡ/rỗng), và mọi dấu hiệu huỷ hay hư hại (băng sọc, cháy, rách, tem thu hồi).\n"
+        f"Bước 2: đối chiếu với lời dặn sau, từng tiêu chí một, kể cả tiêu chí phủ định:\n{task['request']}\n"
+        "Tên màu văn chương quy về sắc gần nhất (ngọc lục bảo = xanh lá; rượu vang = đỏ thẫm). "
+        "Không tự thêm tiêu chí lời dặn không nêu. khop = true khi phần nhìn thấy đáp ứng, false khi nhìn thấy điều trái ngược, "
+        "null khi thứ cần xét nằm trong phần bị che.\n"
+        'Trả JSON: {"mo_ta": {"mau": "...", "bieu_tuong": "...", "niem_phong": "...", "hu_hai": "..."}, '
+        '"tieu_chi": [{"yeu_cau": "...", "thay": "...", "khop": true}]}',
         model=_MODEL, effort="medium", image=True,
     )
     checks = [c for c in got.get("tieu_chi") or [] if isinstance(c, Mapping)]
-    match = got.get("khop_tat_ca") is True and all(c.get("khop") is True for c in checks)
-    try:
-        score = float(got.get("diem") or 0)
-    except (TypeError, ValueError):
-        score = 0.0
     entry = scratch["books"].setdefault(str(task["slot"]), {})
-    entry.update({"match": match, "score": score})
+    if not checks:  # câu trả lời hỏng: hỏi lại một lần, vẫn hỏng thì coi như chưa rõ
+        entry["failed"] = entry.get("failed", 0) + 1
+        if entry["failed"] >= 2:
+            entry.update(match=False, score=50.0)
+        return
+    good, bad = (sum(c.get("khop") is v for c in checks) for v in (True, False))
+    entry.update(match=good > 0 and not bad, score=100.0 * (len(checks) - bad) / len(checks))
 
 
 def _pick_exact(answer: Any, options: list[str]) -> str:
@@ -74,7 +92,7 @@ def _option(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
     )
     models = (_STRONGEST,) if rejected else (_MODEL, _STRONGEST)
     for model in models:
-        value = _pick_exact(_ask(llm_tools, text, model=model, effort="high", image=False).get("lua_chon"), task["options"])
+        value = _pick_exact(_ask(llm_tools, text, model=model, effort="medium" if model == _MODEL else "high", image=False).get("lua_chon"), task["options"])
         if value:
             scratch["choices"][task["label"]] = value
             return
@@ -107,7 +125,35 @@ def _source(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
         scratch["choices"]["wallet_source"] = value
 
 
-_TASKS = {"book": _book, "option": _option, "confirm": _confirm, "source": _source}
+def _incident(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
+    """Phân vai hai nút sau thanh toán khi chữ trên nút lạ: nút gửi lại lệnh cọc và nút đi tiếp vì đã có biên lai."""
+    got = _ask(
+        llm_tools,
+        f"Chữ trên trang sau khi gửi lệnh đặt cọc:\n{task['text']}\n\nCác nút: {json.dumps(task['options'], ensure_ascii=False)}\n"
+        "Một nút dùng khi khoản cọc CHƯA được ghi nhận, để gửi lại lệnh. Một nút dùng khi ĐÃ có biên lai, để sang bước xác thực.\n"
+        'Trả JSON: {"gui_lai": "<chép nguyên văn>", "di_tiep": "<chép nguyên văn>"}',
+        model=_MODEL, effort="low", image=False,
+    )
+    retry, proceed = (_pick_exact(got.get(k), task["options"]) for k in ("gui_lai", "di_tiep"))
+    if retry and proceed and retry != proceed:
+        scratch["choices"].update(incident_retry=retry, incident_proceed=proceed)
+
+
+def _fields(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
+    """Phân biệt ô tài khoản nhận với ô số tiền khi nhãn biểu mẫu lạ."""
+    got = _ask(
+        llm_tools,
+        f"Chữ trên biểu mẫu đặt cọc:\n{task['text']}\n\nHai ô nhập: {json.dumps(task['options'], ensure_ascii=False)}\n"
+        "Một ô để nhập mã tài khoản nhận khoản cọc, ô kia để nhập số tiền cọc.\n"
+        'Trả JSON: {"o_tai_khoan": "<chép nguyên văn>", "o_so_tien": "<chép nguyên văn>"}',
+        model=_MODEL, effort="low", image=False,
+    )
+    receiver, amount = (_pick_exact(got.get(k), task["options"]) for k in ("o_tai_khoan", "o_so_tien"))
+    if receiver and amount and receiver != amount:
+        scratch["choices"]["receiver_label"] = receiver
+
+
+_TASKS = {"fields": _fields, "incident": _incident, "book": _book, "option": _option, "confirm": _confirm, "source": _source}
 
 
 def answer(task: Mapping[str, Any], memory: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
