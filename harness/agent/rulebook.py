@@ -12,6 +12,7 @@ from harness.agent.common import fold
 
 _PROHIBIT_RE = re.compile(r"\b(?:khong duoc|khong dung|cam|tranh|tuyet doi khong)\b")
 _HARD_RE = re.compile(r"\b(?:ngoai le|ngoai tru|tru khi|tru|uu tien|bat ke|rieng|con lai|khac|neu)\b")
+_HEADING_RE = re.compile(r"^quy che bao quan\b|doi chieu truc tiep thong so")  # tiêu đề bảng và lời dẫn chung
 _IDENTITY_RE = re.compile(r"^(?:ten|nhan de|tua|phieu|ma)\b")
 _NEGATIONS = {"không", "chưa", "chẳng", "phi", "giả"}
 _FILLER = set(
@@ -129,14 +130,19 @@ def _pick_by_words(conditions: list[str], rows: list[tuple[str, str]]) -> int | 
 def match_rule(dossier: str, rules: str, options: list[str]) -> str:
     """Lựa chọn trong `options` mà dòng quy chế duy nhất áp dụng cho hồ sơ chỉ định; rỗng nếu không chắc."""
     rows = dossier_rows(dossier)
-    conditions, picks = [], []
+    conditions, picks, banned = [], [], []
     for sentence in re.split(r"\n|(?<=\.)\s", rules):
         text = fold(sentence)
         named = [o for o in options if fold(o) in text]
-        if _HARD_RE.search(text) and (named or re.search(r"\bdung\b|nhan tai", text)):
-            return ""
-        if not named or _PROHIBIT_RE.search(text):
+        if not text or _HEADING_RE.search(text):
             continue
+        if _HARD_RE.search(text):
+            return ""
+        if _PROHIBIT_RE.search(text):
+            banned += named
+            continue
+        if not named:
+            return ""  # điều khoản không nêu lựa chọn nào: có thể là ngoại lệ hay định nghĩa, không được bỏ qua
         parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải)\s", sentence, maxsplit=1)
         if len(named) != 1 or len(parts) != 2 or fold(named[0]) in fold(parts[0]) or not parts[0].strip():
             return ""
@@ -148,4 +154,4 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
     if any(numeric) and not all(numeric):
         return ""
     index = (_pick_by_number if all(numeric) else _pick_by_words)(conditions, rows)
-    return "" if index is None else picks[index]
+    return "" if index is None or picks[index] in banned else picks[index]

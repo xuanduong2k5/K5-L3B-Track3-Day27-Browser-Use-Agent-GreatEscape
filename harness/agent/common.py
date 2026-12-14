@@ -86,3 +86,21 @@ def form_is_complete(snapshot: Mapping[str, Any], form_values: Mapping[str, Any]
         r.get("role") == "checkbox" and r.get("checked") is not True and not form_values.get("return_pledge")
         for r in controls
     )
+
+
+def closeup_body(note: str) -> str:
+    """Phần chữ của riêng cận cảnh, bỏ tên phòng và tên đồ vật phía trước nút «Cất lại»."""
+    head, sep, body = note.rpartition("✕ Cất lại")
+    return (body if sep else head or note).strip()
+
+
+def new_scratch() -> dict[str, Any]:
+    """Sổ nháp của một phòng: công dụng từng đồ vật, kết quả soi sách, lựa chọn và tổ hợp đã bị từ chối."""
+    return {"places": {}, "options": [], "books": {}, "tried": [], "target": "", "choices": {}, "rejected": [], "confirm_region": ""}
+
+
+def scratch_of(memory: dict[str, Any]) -> dict[str, Any]:
+    scratch = memory.get("scratch")
+    if not isinstance(scratch, dict):
+        scratch = memory["scratch"] = new_scratch()
+    return scratch

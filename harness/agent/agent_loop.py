@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping
 
 from harness.agent.planner import plan_by_rules
+from harness.agent.solver import answer
 from harness.runtime.types import Snapshot, StepContext
 
 _VALID_TYPES = {
@@ -21,9 +22,15 @@ def run_agent_step(
 ) -> dict[str, Any] | None:
     """Trả hành động từ luật khi trang rõ ràng; chỉ gọi model khi luật không chắc.
 
+    Luật có thể xin hỏi một câu hẹp (`ask`): câu trả lời được ghi vào sổ nháp rồi luật lập kế hoạch lại.
     Model trả JSON hỏng hoặc `type` lạ thì thử lại đúng 1 lần bằng model mạnh hơn.
     """
     planned = plan_by_rules(snapshot, ctx)
+    if planned is not None and planned["type"] == "ask":
+        answer(planned, ctx["memory"], llm_tools)  # type: ignore[arg-type]
+        planned = plan_by_rules(snapshot, ctx)
+        if planned is None or planned["type"] == "ask":
+            return {"type": "wait", "reason": "chưa đủ chắc, quan sát lại rồi hỏi tiếp"}
     if planned is not None:
         return planned
 

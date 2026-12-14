@@ -23,6 +23,9 @@ def _context_id(snapshot: Snapshot) -> str | None:
     return None
 
 
+_SOFT_SPEND_LEFT = 0.31  # trần mỗi lượt $0,35: tiêu quá $0,04 thì quay về model nhẹ để giữ mốc thưởng
+
+
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Model cân bằng cho bước đọc hiểu, model mạnh khi có cảnh báo hoặc lỗi lặp; kệ nhiều ảnh thì bật thị giác."""
     shelf = len(find_refs(snapshot, role="img")) >= _SHELF_MIN_IMAGES
@@ -31,14 +34,18 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         or int(ctx.get("consecutive_failures") or 0) >= 2
         or bool(ctx.get("weak_requested_upgrade"))
     )
+    # Luật $0 đã giải các bước quen, nên bước còn lại ở phòng suy luận mặc nhiên là bước khó.
+    context_id = _context_id(snapshot)
+    hard = context_id in ("muc_luc", "khi_ap") and float(ctx.get("budget_remaining_usd") or 1.0) > _SOFT_SPEND_LEFT
+    strong = risky or hard
     return {
-        "model": "gemini-3.8-flash" if risky else "gemini-3.5-flash-lite",
-        "reasoning_effort": "medium" if risky else "low",
+        "model": "gemini-3.8-flash" if strong else "gemini-3.5-flash-lite",
+        "reasoning_effort": "medium" if strong else "low",
         "max_output_tokens": None,
         "temperature": None,
         "send_image": shelf,
         "use_visual_decision": shelf,
-        "context_id": _context_id(snapshot),
+        "context_id": context_id,
         "subgoal": "đọc kệ ảnh" if shelf else "",
-        "reason": "cảnh báo hoặc lỗi lặp" if risky else "bước thường",
+        "reason": "cảnh báo hoặc lỗi lặp" if risky else "bước khó luật không giải được" if hard else "bước thường",
     }

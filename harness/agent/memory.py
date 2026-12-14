@@ -4,7 +4,17 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-from harness.agent.common import STAMP_RE, digits, find_refs, fold, form_is_complete, open_closeup
+from harness.agent.common import (
+    STAMP_RE,
+    closeup_body,
+    digits,
+    find_refs,
+    fold,
+    form_is_complete,
+    new_scratch,
+    open_closeup,
+    scratch_of,
+)
 from harness.runtime.memory_schema import ensure_memory_structure
 from harness.runtime.types import Snapshot
 
@@ -107,6 +117,59 @@ def _take_notes(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     notes[title] = str(snapshot.get("text") or "")[:4000]
 
 
+def wallet_accounts(body: str, booking_code: str = "") -> list[tuple[str, str]]:
+    """Các cặp (nhãn, mã tài khoản) trong Khay ví, bỏ mã của chính ví và mã phiếu hẹn."""
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    return [
+        (label, value) for label, value in zip(lines, lines[1:])
+        if re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+", value)
+        and value != booking_code
+        and not re.search(r"^(?:ma|so) (?:vi|the)\b|\bphieu\b", fold(label))
+    ]
+
+
+def _receiver_by_structure(body: str, booking_code: str) -> str:
+    """Tài khoản nhận khi nhãn bị đổi tên: chỉ nhận khi Khay ví có đúng một tài khoản ứng viên."""
+    found = wallet_accounts(body, booking_code)
+    return found[0][1] if len(found) == 1 else ""
+
+
+def _learn_places(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
+    """Ghi công dụng của đồ vật theo thứ nó mở ra, để không phụ thuộc tên gọi."""
+    closeup = open_closeup(snapshot)
+    if closeup is None:
+        return
+    scratch = scratch_of(memory)
+    text = str(snapshot.get("text") or "")
+    body = fold(closeup_body(text))
+
+    shown = [m for r in find_refs(snapshot, r"can canh", role="img") if (m := re.search(r"vi tri (\d)\b", fold(r["name"])))]
+    if shown:
+        stamps = {s.upper() for s in STAMP_RE.findall(text)}
+        if len(shown) == 1 and len(stamps) == 1:
+            scratch["books"].setdefault(shown[0].group(1), {})["stamp"] = stamps.pop()
+        return
+
+    clicked = [e for e in memory.get("tried_actions_log") or [] if e.get("ok") and fold(e.get("region")) == "can phong"]
+    if not clicked:
+        return
+    combos = find_refs(snapshot, role="combobox")
+    if find_refs(snapshot, r"^banh so \d", role="button"):
+        kind = "lock"
+    elif find_refs(snapshot, r"^keo ", role="button") or re.search(r"ngan ke(?: so)?\s*:?\s*\d\b", body):
+        kind = "card"
+    elif combos and find_refs(snapshot, role="textbox"):
+        kind = "cashier"
+    elif combos:
+        kind = "terminal"
+        scratch["options"] = [o for r in combos for o in r.get("options") or [] if o and not o.lstrip().startswith(("—", "-"))]
+    elif "so du" in body and "coc" in body:
+        kind = "wallet"
+    else:
+        return
+    scratch["places"][kind] = fold(clicked[-1].get("name"))
+
+
 def update_memory(
     snapshot: Snapshot,
     memory: dict[str, Any],
@@ -125,12 +188,17 @@ def update_memory(
     events = _page_events(memory, ctx)
     if events["room_changed"]:
         memory["notes"] = {}
+        memory["scratch"] = new_scratch()
 
     # --- Khay ví: chỉ đọc khi cùng trang có đủ cả tài khoản nhận lẫn mức cọc quy định
     clean = _COPY_LABEL_RE.sub(" ", text)
-    receiver, amount = _RECEIVER_RE.search(clean), _AMOUNT_RE.search(clean)
+    labelled, amount = _RECEIVER_RE.search(clean), _AMOUNT_RE.search(clean)
+    booking = str((ctx.get("trusted") or {}).get("booking_code") or "")
+    receiver = labelled.group(1) if labelled else ""
+    if amount and not receiver and open_closeup(snapshot):
+        receiver = _receiver_by_structure(closeup_body(clean), booking)
     if receiver and amount:
-        _put_verified(memory, "wallet_receiver", receiver.group(1), channel="dom_text", step=step)
+        _put_verified(memory, "wallet_receiver", receiver, channel="dom_text", step=step)
         _put_verified(
             memory, "deposit_amount", digits(amount.group(1)), channel="dom_text", step=step, exact_text=amount.group(1)
         )
@@ -162,4 +230,5 @@ def update_memory(
             _put_verified(memory, "form_state", "filled", channel="page_event", step=step, durability="ephemeral")
 
     _take_notes(snapshot, memory)
+    _learn_places(snapshot, memory)
     return memory
