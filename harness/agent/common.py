@@ -123,7 +123,15 @@ def viewed_book(snapshot: Mapping[str, Any]) -> tuple[str, str]:
 def wheel_values(snapshot: Mapping[str, Any]) -> dict[int, int]:
     """Giá trị output thực tế, kể cả sau khi quay giảm hoặc mở lại hộp."""
     pairs = re.findall(r'status "banh so ([1-3])": "?(\d)\b', fold(snapshot.get("ax_tree")))
-    return {int(i): int(value) for i, value in pairs}
+    readings = {int(i): int(value) for i, value in pairs}
+    if len(readings) < 3:
+        # Khi output không có trong cây trợ năng, chữ số cuối trước mũi tên
+        # dưới là số đang hiển thị. Không dùng chữ số trong gợi ý ngoài bánh.
+        windows = re.findall(r"▲\s*(?:\d\s+)*(\d)\s*▼", str(snapshot.get("text") or ""))
+        if len(windows) == 3:
+            for index, value in enumerate(windows, 1):
+                readings.setdefault(index, int(value))
+    return readings
 
 
 def shelf_pick(prompt: str) -> str:

@@ -123,7 +123,12 @@ def _slip(ctx: Mapping[str, Any]) -> str:
     """Nguyên văn tờ dặn: tìm theo tên, nếu tên lạ thì là tài liệu không phải thẻ, ổ khoá hay cận cảnh sách."""
     named = scratch_of(ctx["memory"]).get("papers", {}).get("slip") or _note(ctx, r"to dan|loi dan|ghi chu")
     if named:
-        return closeup_body(named)
+        body = closeup_body(named)
+        # Phiếu có lời mở đầu, mô tả và chữ ký. Giữ trọn mô tả nhiều đoạn.
+        parts = re.split(r"\n\s*\n", body)
+        if len(parts) >= 3 and parts[0].endswith(":") and parts[-1].startswith(("—", "–", "- ")):
+            return "\n\n".join(parts[1:-1])
+        return body
     memory = ctx.get("memory") or {}
     places = scratch_of(ctx["memory"])["places"].values()
     opened = {fold(e.get("name")) for e in _room_log(ctx) if fold(e.get("region")) == "can phong"}
@@ -291,6 +296,18 @@ def _confirm_button(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act 
     return _click(chosen, "kích hoạt mở khóa đúng khung")
 
 
+def _selection(snapshot: Mapping[str, Any], box: Mapping[str, Any]) -> str | None:
+    """None nếu cây không nêu giá trị. Chuỗi rỗng nếu trang đã xoá lựa chọn."""
+    blocks = re.split(r'(?m)^\s*- combobox "', str(snapshot.get("ax_tree") or ""))[1:]
+    hits = [s for s in blocks if s.startswith(f'{box["name"]}"')]
+    if len(hits) != 1:
+        return None
+    selected = re.findall(r'(?m)^\s*- option "(.*?)" \[selected\]', hits[0])
+    if len(selected) != 1 or selected[0] not in box.get("options", []):
+        return None
+    return selected[0] if selected[0] in _options(box) else ""
+
+
 def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     """Đọc hồ sơ và quy chế; luật quyết khi chắc, model mạnh quyết khi quy chế có ngoại lệ hay điều kiện kép."""
     scratch = scratch_of(ctx["memory"])
@@ -309,12 +326,14 @@ def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
             and e.get("screen_index") == ctx.get("screen_index")}
     for box, field in zip(boxes, ("package", "cabinet")):
         label = str(box["name"])
-        if box.get("fingerprint") in done:
-            actual = (ctx.get("form_values") or {}).get(field)
-            if actual in _options(box):
-                scratch["choices"][label] = actual
-            continue
         options = allowed_options(rules, _options(box))
+        pair_info = {}
+        if field == "package" and len(boxes) == 2 and scratch["rejected"]:
+            cabinet = boxes[1]["name"]
+            cabinets = allowed_options(rules, _options(boxes[1]))
+            options = [o for o in options if any(
+                {label: o, cabinet: c} not in scratch["rejected"] for c in cabinets)]
+            pair_info = {"cabinet": cabinet, "cabinets": cabinets}
         if field == "cabinet":
             first = boxes[0]["name"]
             excluded = {p.get(label) for p in scratch["rejected"]
@@ -322,9 +341,19 @@ def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
             options = [o for o in options if o not in excluded]
         if not options:
             return {"type": "done", "reason": "không còn lựa chọn hợp lệ cho trường này"}
+        if box.get("fingerprint") in done:
+            actual = _selection(snapshot, box)
+            recorded = (ctx.get("form_values") or {}).get(field) or scratch["choices"].get(label)
+            if actual is None:
+                actual = recorded
+            if actual in options and (not recorded or actual == recorded):
+                scratch["choices"][label] = actual
+                continue
+            if recorded in options:
+                scratch["choices"][label] = recorded
         value = scratch["choices"].get(label) or ("" if scratch["rejected"] else match_rule(dossier, rules, options))
         if value not in options:
-            return _ask(ctx, "option", label, label=label, options=options, dossier=dossier, rules=rules)
+            return _ask(ctx, "option", label, label=label, options=options, dossier=dossier, rules=rules, **pair_info)
         scratch["choices"][label] = value
         return _act("select_ref", box, "theo quy chế của phiên này", value=value, field=field)
     if len(boxes) < 2:
@@ -346,8 +375,11 @@ def _after_submit(snapshot: Mapping[str, Any], ctx: Mapping[str, Any], decision:
     ]
     if decision not in ("RETRY_SUBMIT_ONCE", "PROCEED_TO_OTP") or len(buttons) < 2:
         return None
-    retry = only(b for b in buttons if re.search(r"thu .*lai|gui lai|thanh toan lai|^chua\b", fold(b["name"])))
-    proceed = only(b for b in buttons if b is not retry and re.search(r"da co|bien lai|otp|buoc xac thuc", fold(b["name"])))
+    retry = only(b for b in buttons if re.search(
+        r"\b(?:thu .*lai|gui lai|thanh toan lai|thu lai|chua (?:co|ghi|nhan)|khong co bien lai)\b", fold(b["name"])))
+    proceed = only(b for b in buttons if b is not retry
+                   and not re.search(r"\b(?:chua|khong|huy)\b", fold(b["name"]))
+                   and re.search(r"\b(?:da (?:co|ghi|nhan)|bien lai|otp|xac thuc)\b", fold(b["name"])))
     if not (retry and proceed):  # chữ trên nút lạ: hỏi model vai của từng nút, không đoán vì bấm sai là trừ tiền hai lần
         known = scratch_of(ctx["memory"])["choices"]
         retry = only(b for b in buttons if b["name"] == known.get("incident_retry"))

@@ -25,11 +25,11 @@
 - Tìm thuộc tính mà quy chế dùng, đối chiếu giá trị trong hồ sơ, xét cả ngoại lệ và mốc biên («trước», «từ ... trở đi»). Ngoại lệ ưu tiên hơn quy tắc chung.
 - Mở trạm điều khiển, chọn phương thức bao gói trước, chờ ô ngăn tủ hiện ra rồi chọn ngăn tủ. `value` phải đúng nguyên văn một mục trong `options`.
 - Chỉ bấm xác nhận ở khung kích hoạt / mở khóa tủ. Không bấm nút trong khung hủy hoặc đổi ấn bản.
-- Khi bị từ chối, đọc lại quy chế và loại cặp lựa chọn đã bị từ chối. Nếu ô thứ hai chưa hiện thì chờ trang cập nhật.
+- Đọc lại hai ô đang được chọn trước khi xác nhận. Khi bị từ chối, xét lại cả cặp theo quy chế, giữ những lựa chọn còn đúng và loại cặp đã bị từ chối. Nếu ô thứ hai chưa hiện thì chờ trang cập nhật.
 
 ## [CONTEXT: thu_ngan]
 - Đọc Khay ví để lấy tài khoản nhận cọc chính thức và mức cọc quy định, rồi mới mở máy thu ngân.
 - Chọn mã tem, điền tài khoản, điền số tiền từ `<verified_facts>`, rồi bấm thanh toán đúng một lần.
-- Biểu mẫu báo thiếu và dựng lại: điền lại TẤT CẢ các ô, kể cả ô mới. Nhiều nguồn ví thì chọn nguồn mà cảnh báo yêu cầu, không nêu rõ thì chọn ví chính của thành viên.
+- Chỉ sửa biểu mẫu khi còn các ô nhập. Nếu biểu mẫu dựng lại, điền lại TẤT CẢ các ô, kể cả ô mới. Nhiều nguồn ví thì chọn nguồn mà cảnh báo yêu cầu, không nêu rõ thì chọn ví chính của thành viên.
 - Sau khi bấm thanh toán, làm theo `post_submit_outcome_decision`: `PROCEED_TO_OTP` → nút đã có biên lai; `RETRY_SUBMIT_ONCE` → nút gửi lại, hoặc điền lại biểu mẫu nếu không có nút đó.
 - Thấy ô `autocomplete="one-time-code"`: trả `request_handoff`. Không điền mã, không gửi biểu mẫu mã, không mở trang điện thoại.

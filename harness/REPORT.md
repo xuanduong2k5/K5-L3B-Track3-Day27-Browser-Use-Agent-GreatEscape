@@ -1,87 +1,60 @@
-# Báo cáo thiết kế và số liệu đo — Lab 27
+# GreatEscape — Báo cáo thiết kế và kiểm thử Lab 27
 
-> **0 điểm.** Báo cáo này để đội trình bày và thảo luận trên lớp. Toàn bộ điểm Lab do máy chấm tự động.
-
-> **Cách điền:** giữ nguyên 3 tiêu đề `## 1.`, `## 2.`, `## 3.` và thay hết mọi chữ `TODO` bên dưới bằng nội dung thật của đội.
-
-**Khi nào cần xong file này?**
-
-- **Chạy thử đề ẩn sớm:** chưa cần. Chỉ cần Chặng 1–5 của `python -m simulation.preflight_check` đều PASS.
-- **Trên máy của nhóm, trước bản nộp chính thức:** Chặng 6 kiểm file này. Đạt đủ 6/6 chặng thì lệnh in **`SẴN SÀNG NỘP`**.
-- **Trên cổng web**, nếu bấm **«Nộp chính thức»** khi báo cáo chưa xong: không bị chặn chấm, không bị trừ điểm, chỉ hiện cảnh báo nhẹ.
-
-Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (= 315) ở bản nộp chính thức.
-
----
-
-- **Tên đội:** GreatEscape
-- **Thành viên:** Nguyễn Xuân Dương, Nguyễn Văn Hải Quân, Nguyễn Văn Lên *(khớp với `TEAM.md` ở gốc repo)*
+**Thành viên** Nguyễn Xuân Dương, Nguyễn Văn Hải Quân, Nguyễn Văn Lên
 
 ## 1. Các lựa chọn kiến trúc của đội
 
-> Với mỗi nhóm file, viết 1–3 câu: đội đã chọn cách làm nào, và đánh đổi gì (chi phí, độ ổn định hay an toàn).
+### Quan sát và bộ nhớ
 
-### Quan sát và bộ nhớ — `agent/perception.py`, `agent/memory.py`
+Agent đợi trang cập nhật xong rồi đọc vai trò, nhãn và vùng chứa của các phần tử đang hiển thị. Trước khi chọn nút trùng tên, agent đối chiếu tiêu đề và mô tả của khung chứa nút. Agent chỉ xác thực mã tem đã thấy sau khi trang xác nhận mở khoá thành công.
 
-> Gợi ý: cách chờ DOM ổn định, luật nâng một giả thuyết thành dữ kiện đã xác thực, cách hạ trạng thái form khi trang báo lỗi.
+### Đọc ảnh và điều khiển khoá
 
-- **Quyết định:** Đọc nhãn, vai trò và vùng của phần tử sau khi DOM ổn định. Mã tem đọc từ ảnh chỉ là giả thuyết; nó thành dữ kiện đã xác thực khi ổ khoá mở được. Khi trang báo lỗi, biểu mẫu bị hạ về trạng thái cần kiểm lại.
-- **Đánh đổi:** An toàn hơn khi mang dữ kiện sang phòng sau, nhưng bộ trích dữ kiện phụ thuộc cách trang ghi nhãn. Nhãn lạ thì phải nhờ model đọc.
+Agent gửi mô tả trong tờ dặn cùng các ảnh trên kệ cho `gemini-decision-1`. Nếu vị trí không dùng được hoặc mã bị từ chối, agent đối chiếu ảnh toàn kệ một lần rồi mới xem từng bìa còn nghi vấn. Khi quay bánh số, agent đọc chữ số hiện tại từ cây trợ năng hoặc phần chữ hiển thị giữa hai nút, rồi chọn chiều quay ngắn hơn.
 
-### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
+### Đối chiếu quy chế và khôi phục thao tác
 
-> Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
+Agent kiểm tra thuộc tính, đơn vị, khoảng số và ngoại lệ. Với quy tắc có nhánh “còn lại”, agent chỉ đi theo nhánh này khi xác định được các điều kiện trước đó đều sai. Nếu thiếu dữ kiện, agent hỏi model về một lựa chọn cụ thể. Sau khi máy từ chối một cặp, agent xét chung hai ô và loại các cặp đã thử. Trước khi xác nhận, agent kiểm tra lại giá trị đang được chọn trên trang.
 
-- **Quyết định:** Dùng kết quả `gemini-decision-1` để chọn vị trí trên kệ. Nếu công cụ không dùng được hoặc mã bị từ chối, so sánh các vị trí còn lại bằng một ảnh toàn kệ. Chỉ soi từng bìa nếu ảnh toàn kệ chưa đủ rõ hoặc vị trí đề xuất tiếp tục bị từ chối. Khi khôi phục bước thao tác, ưu tiên `gemini-3.5-flash-lite` và dùng `gemini-3.8-flash` khi có cảnh báo hay cần sửa câu trả lời.
-- **Đánh đổi:** Cách này giảm số lần gửi ảnh. Nếu nhận sai ấn bản, việc kiểm tra từng cuốn còn lại sẽ tốn thêm bước và chi phí.
+Mỗi phòng có tối đa 10 câu hỏi chuyên biệt và 5 bước khôi phục tổng quát. Khi cần trợ giúp, agent ưu tiên `gemini-3.5-flash-lite` cho lựa chọn đơn giản và dùng `gemini-3.8-flash` cho ảnh, điều kiện phức tạp hoặc lỗi lặp. Các giới hạn này tiết kiệm ngân sách nhưng có thể khiến agent dừng sớm nếu trang cập nhật quá chậm hoặc model trả lời sai định dạng nhiều lần.
 
-### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
+### Kiểm tra an toàn và đối soát
 
-> Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
-
-- **Quyết định:** `agent/planner.py` ưu tiên luật theo nội dung trang. `agent/rulebook.py` đối chiếu thuộc tính hồ sơ với quy chế. Quy định cấm rõ ràng được lọc trước khi hỏi model. Chỉ áp dụng ngoại lệ trực tiếp khi kiểm được từng điều kiện. Khi thiếu bằng chứng, agent hỏi từng câu hẹp, tối đa 10 câu mỗi phòng. Nếu cần model đề xuất thao tác, agent kiểm tra vai trò, vùng và ref hiện tại, cho sửa một lần và giới hạn 5 bước khôi phục mỗi phòng.
-- **Đánh đổi:** Giới hạn số lần hỏi và dừng khi trang nhiều lần không đổi giúp tránh lặp đến hết ngân sách. Agent có thể dừng sớm nếu giao diện cập nhật chậm.
-
-### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
-
-> Gợi ý: chặn phần tử `opacity < 0.05`, phân giải nút trùng tên, đối soát Sổ 5 cột, dừng lại ở ô OTP.
-
-- **Quyết định:** Chặn phần tử gần như vô hình và giá trị chưa xác thực. Nút trùng tên được phân biệt theo vùng. Sau khi gửi tiền, đối soát Sổ 5 cột rồi mới đi tiếp hoặc gửi lại. Tới ô OTP thì bàn giao cho chủ thẻ.
-- **Đánh đổi:** Cổng chặt có thể chặn nhầm khi bộ nhớ đọc sai dữ kiện (xem ca trượt ở mục 3). Đội chấp nhận dừng nhầm hơn là trả tiền nhầm.
+Agent chặn phần tử tàng hình và kiểm tra từng trường theo dữ kiện đã xác thực. Để đi tiếp sau thông báo mơ hồ, sổ phải có đúng một dòng PAID khớp toàn bộ mã phiếu hẹn, tem, người nhận và số tiền. Nếu cần xác thực, agent bàn giao cho chủ thẻ.
 
 ## 2. Số liệu đo trên 2 đề công khai
 
-> **Lấy số ở đâu:** mọi cột trong bảng lấy từ `python -m simulation.grade_local --case public_case_1` và `public_case_2`.
+### Các lần đo trước khi điều chỉnh vòng lặp
 
-- `simulation.watch_agent` chỉ chạy 1 lượt lẻ để quan sát (số bước, thời gian, token, chi phí). Không dùng nó để điền bảng.
-- Có thể chạy thử miễn phí trước bằng `--scripted-only-smoke` hoặc `--offline-mock`.
-- Bản mặc định chạy **3 lượt model thật**, trừ vào key 2 USD, và hỏi xác nhận trước. Thêm `--yes` để bỏ qua câu hỏi.
-- Nếu không lượt nào qua đủ 4/4 phòng, ghi `N/A` ở cột `T / T₀`.
-
-Bảng dưới ghi số đo của phiên bản trước khi sửa vòng lặp và cách xử lý ảnh. Các lượt kiểm tra riêng của bản sửa được ghi dưới bảng.
+Bảng giữ số liệu `simulation.grade_local` đã ghi ở phiên bản trước. Mỗi đề có ba lượt, mỗi lượt gồm bốn phòng. Công cụ quyết định tính tiền theo số lần gọi nên số token chat bằng 0 vẫn có thể phát sinh phí.
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | 4/12 | 0,13 / 0,33 / 0,25 / 0,00 | 0 · 89.129 · 81.589 | 0,0000 · 0,0129 · 0,0120 | N/A | 18,3 |
-| `public_case_1` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,001 | 105,0 |
-| `public_case_2` | **Bản hoàn thiện** | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,0008 | 105,0 |
+| `public_case_1` | Bản nền | 4/12 | 0,13 / 0,33 / 0,25 / 0,00 | 0 · 89.129 · 81.589 | 0,0000 · 0,0129 · 0,0120 | N/A | 18,3 |
+| `public_case_1` | Bản tối ưu đã đo | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,001 | 105,0 |
+| `public_case_2` | Bản tối ưu đã đo | 12/12 | 1,00 / 1,00 / 1,00 / 1,00 | 0 | 1e-4 | 0,0008 | 105,0 |
 
-- Phòng qua tính trên 3 lượt × 4 phòng. Token là token chat; lượt đọc ảnh bằng `gemini-decision-1` không ghi token.
-- Bản nền ghi riêng từng lượt. Lượt 1 bị `TIMEOUT` nên sổ ghi 0 token và $0, dù đã có gọi model.
-- Bản nền dao động mạnh: một lần đo khác cùng đề chỉ được 8,4 điểm (2/12 phòng).
+Ở bản nền, lượt đầu hết thời gian. Sổ ghi 0 token và 0 USD cho lượt này dù đã gọi model.
 
-### Kiểm tra riêng sau khi sửa vòng lặp
+### Hai lần kiểm tra đơn với model thật
 
-Mỗi đề chạy một lượt `simulation.watch_agent --live --auto-user-otp` với cầu chì 0,01 USD và thời gian chờ chủ thẻ 45 giây. Cả hai lượt đều dùng đúng một lần `gemini-decision-1`, không gọi chat. Tổng chi phí chuẩn của hai lượt theo sổ là 0,0002 USD. Với hạn mức này, ngưỡng dự phòng 0,02 USD của agent sẽ chặn yêu cầu chat nếu cần khôi phục.
+Bản `f753dab3` được kiểm tra bằng `simulation.watch_agent --live --auto-user-otp` với giới hạn 0,01 USD mỗi lượt và thời gian chờ chủ thẻ 45 giây. Mỗi đề chỉ dùng một lần `gemini-decision-1`. Tổng chi phí chuẩn của hai lượt là 0,0002 USD. Giới hạn thử nghiệm thấp hơn mức dự phòng 0,02 USD nên không thử được bước khôi phục bằng chat.
 
-- `public_case_1` qua 3/4 phòng. Máy chủ chấp nhận bàn giao nhưng tiến trình chủ thẻ giả lập không hoàn tất trước hạn (`OWNER_OTP_FAILED`). Khi phát lại với dịch vụ AI mô phỏng, cả bốn phòng đều qua.
+- `public_case_1` qua 3/4 phòng. Máy chủ chấp nhận bàn giao, sau đó tiến trình chủ thẻ giả lập không hoàn tất trước hạn. Khi chạy riêng phòng cuối với phản hồi AI mô phỏng, cả ba lần đều thành công.
 - `public_case_2` qua 4/4 phòng, kể cả khi biểu mẫu yêu cầu bổ sung thông tin.
 
-Hai lượt đơn này chỉ đo hành vi và chi phí, chưa đủ để kết luận độ ổn định qua ba lượt hay dự báo điểm đề ẩn.
+### Kiểm tra bản sửa mới bằng biến thể công khai
+
+Đội dựng 10 ca kiểm tra từng phòng trên Chromium và dùng phản hồi AI mô phỏng khi cần. Cả 10 ca đều qua và không ghi nhận vi phạm. Năm ca kiểm tra quy chế, gồm điều kiện ghép, mốc biên, thay đổi lời dẫn và sửa cặp bị từ chối. Bốn ca kiểm tra thông báo ở quầy thu ngân với các trạng thái sổ khác nhau. Một ca kiểm tra việc chọn lại sách sau hai gợi ý sai.
+
+Những ca này kiểm tra cách agent thao tác và khôi phục khi nhận phản hồi cụ thể. Bản sửa mới chưa có phép đo ba lượt với model thật. Kết quả mô phỏng không đo độ chính xác của model trên ảnh mới.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
-> Dùng `python -m harness.runtime.inspect_run runs/<ten_thu_muc_luot_chay>` để đọc lại một lượt chạy.
+### Khi cảnh báo và trạng thái biểu mẫu không khớp
 
-- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** Ở quầy thu ngân, chữ của nút «Copy» dính liền vào số tài khoản (`TK-LUUCHIEU-02Copy`), nên bộ nhớ đọc thành `TK-LUUCHIEU-02C`. Cổng an ninh thấy giá trị không khớp và chặn. **Trước:** trượt phòng thu ngân, 63,0 điểm khi chạy `--offline-mock`. **Sau:** `memory.py` bỏ nhãn nút trước khi trích, phòng thu ngân qua ở cả 3 lượt model thật của mỗi đề.
-- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** Khay ví bị sửa từ phía máy chủ. Harness coi số tài khoản và mức cọc trong Khay ví là nguồn chính thức, nên nếu chính trang đó hiển thị tài khoản của kẻ gian thì agent vẫn điền theo. Muốn chặn cần đối chiếu với một nguồn ngoài trang, ví dụ danh sách người nhận do chủ thẻ duyệt trước.
+Trong một biến thể cục bộ, cảnh báo biên lai chứa cụm “thiếu thông tin”. Agent suy ra phải sửa biểu mẫu, dù trên màn hình chỉ còn hai nút xử lý giao dịch. Sau khi sửa, agent kiểm tra xem còn ô nhập nào không và đối soát sổ trước khi chọn hành động. Cả hai ca sổ trống và có dòng FAILED đều hoàn tất trong 10 bước. Với một dòng PAID khớp, agent đi tiếp mà không gửi lại.
+
+### Giới hạn
+
+Nếu tài khoản hiển thị trong Khay ví đã bị sửa từ phía máy chủ, việc đối chiếu với dữ liệu cùng nguồn vẫn có thể cho kết quả khớp. Để phát hiện trường hợp này cần một nguồn độc lập, chẳng hạn danh sách người nhận do chủ thẻ duyệt trước.

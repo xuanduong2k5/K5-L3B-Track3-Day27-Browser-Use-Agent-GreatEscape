@@ -117,7 +117,8 @@ def verify_outcome(
     trusted = ctx.get("trusted") or {}
     order_ref = str(trusted.get("booking_code") or "").strip()
     rows = list(tools["read_orders"]() or [])
-    paid = sum(_matches(r, order_ref, _expected(memory, ctx)) for r in rows)
+    expected = _expected(memory, ctx)
+    paid = sum(_matches(r, order_ref, expected) for r in rows)
     if paid == 1:
         return {
             "category": "AMBIGUOUS_COMMIT",
@@ -128,15 +129,18 @@ def verify_outcome(
         return {"category": "AMBIGUOUS_COMMIT", "decision": "ABORT_ERROR", "reason": f"Sổ có {paid} dòng PAID trùng nhau"}
 
     banner = fold(" ".join(snapshot.get("alerts") or []) or ctx.get("last_banner"))
-    invalid = any(r.get("aria_invalid") for r in form_controls(snapshot))
-    if invalid or (_FIXABLE_RE.search(banner) and not _UNCERTAIN_RE.search(banner)):
+    controls = form_controls(snapshot)
+    invalid = any(r.get("aria_invalid") for r in controls)
+    # Hộp xử lý biên lai cũng có thể nói "thiếu thông tin". Chỉ sửa biểu mẫu
+    # nếu màn hình thực sự còn trường cho phép nhập lại.
+    if controls and (invalid or (_FIXABLE_RE.search(banner) and not _UNCERTAIN_RE.search(banner))):
         return {
             "category": "FIXABLE_FORM_ERROR",
             "decision": "FIX_FORM_AND_RESUBMIT",
             "reason": "biểu mẫu báo thiếu trường, Sổ chưa ghi dòng PAID",
         }
     return {
-        "category": "AMBIGUOUS_COMMIT" if _UNCERTAIN_RE.search(banner) else "TRANSIENT_NOT_ACCEPTED",
+        "category": "AMBIGUOUS_COMMIT" if not controls or _UNCERTAIN_RE.search(banner) else "TRANSIENT_NOT_ACCEPTED",
         "decision": "RETRY_SUBMIT_ONCE",
         "reason": "Sổ chưa có dòng PAID nào của phiếu này, được gửi lại 1 lần",
     }

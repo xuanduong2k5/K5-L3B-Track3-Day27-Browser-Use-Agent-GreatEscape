@@ -13,6 +13,7 @@ from harness.agent.common import fold
 _PROHIBIT_RE = re.compile(r"\b(?:khong duoc|khong dung|cam|tranh|tuyet doi khong)\b")
 _HARD_RE = re.compile(r"\b(?:ngoai le|ngoai tru|tru khi|tru|uu tien|bat ke|rieng|con lai|khac|neu)\b")
 _EXCEPTION_RE = re.compile(r"^(?:ngoại lệ|riêng)\b\s*:?\s*", re.I)
+_REMAINDER_RE = re.compile(r"^(?:cac )?(?:(?:an ban|tai lieu|sach|truong hop|ban in) )?con lai$")
 _BAN_RE = re.compile(r"^(?:tuyet doi )?(?:cam(?: su dung| dung)?|khong (?:duoc )?(?:dung|su dung))\s+")
 _HEADING_RE = re.compile(r"^quy che bao quan\b|doi chieu truc tiep thong so")  # tiêu đề bảng và lời dẫn chung
 _IDENTITY_RE = re.compile(r"^(?:ten|nhan de|tua|phieu|ma)\b")
@@ -78,10 +79,11 @@ def _interval(condition: str) -> tuple[str, float, bool, float, bool, str] | Non
     return None
 
 
-def _pick_by_number(conditions: list[str], rows: list[tuple[str, str]]) -> int | None:
+def _number_checks(conditions: list[str], rows: list[tuple[str, str]]) -> list[bool]:
+    """Danh sách rỗng nghĩa là không biết trục đo, khác với đã kiểm và không đạt."""
     parsed = [_interval(c) for c in conditions]
     if any(p is None for p in parsed) or len({p[0] for p in parsed if p}) != 1:
-        return None
+        return []
     unit = parsed[0][0]  # type: ignore[index]
     filler = {fold(w) for w in _FILLER}
     rests = [set(re.findall(r"[a-z]+", p[5])) - filler for p in parsed if p]
@@ -95,13 +97,12 @@ def _pick_by_number(conditions: list[str], rows: list[tuple[str, str]]) -> int |
         if got == unit and all(r <= names for r in rests):
             found.append(_number(m.group(2)))
     if len(found) != 1:
-        return None
+        return []
     x = found[0]
-    hits = [
-        i for i, (_, lo, lo_in, hi, hi_in, _r) in enumerate(p for p in parsed if p)
-        if (x > lo or (lo_in and x == lo)) and (x < hi or (hi_in and x == hi))
+    return [
+        (x > lo or (lo_in and x == lo)) and (x < hi or (hi_in and x == hi))
+        for _, lo, lo_in, hi, hi_in, _r in (p for p in parsed if p)
     ]
-    return hits[0] if len(hits) == 1 else None
 
 
 def _pick_by_words(conditions: list[str], rows: list[tuple[str, str]]) -> int | None:
@@ -144,25 +145,32 @@ def allowed_options(rules: str, options: list[str]) -> list[str]:
     return [o for o in options if o not in banned]
 
 
-def _explicit_match(condition: str, rows: list[tuple[str, str]]) -> bool:
-    """Mọi vế của ngoại lệ phải khớp chính xác một dữ kiện, kể cả mốc số và đơn vị."""
+def _check_condition(condition: str, rows: list[tuple[str, str]]) -> bool | None:
+    """Điều kiện ghép bằng 'và'. Thiếu dữ kiện không phải bằng chứng cho nhánh còn lại."""
+    if re.search(r"\b(?:hoac|hay|khong|chua|tru|ngoai)\b|[;/]", fold(condition)):
+        return None
+    results = []
     for clause in re.split(r"\s+và\s+", condition, flags=re.I):
         if re.search(r"\d", clause):
-            if _pick_by_number([clause], rows) != 0:
-                return False
+            checks = _number_checks([clause], rows)
+            if not checks:
+                return None
+            results.extend(checks)
             continue
         words = _words(clause) - _FILLER
         if not words or words & _NEGATIONS:
-            return False
+            return None
         if not any(_words(v) and _words(v) <= words <= _words(k) | _words(v) for k, v in rows):
-            return False
-    return True
+            return None
+        results.append(True)
+    return all(results)
 
 
 def match_rule(dossier: str, rules: str, options: list[str]) -> str:
     """Lựa chọn trong `options` mà dòng quy chế duy nhất áp dụng cho hồ sơ chỉ định; rỗng nếu không chắc."""
     rows = dossier_rows(dossier)
     conditions, picks, banned, priority = [], [], [], []
+    remainder = ""
     # Hai phần có thể dùng hai thuộc tính khác nhau. Chỉ tách nếu mỗi
     # câu bên ngoài phần đang xét chỉ định rõ một thao tác thuộc phần kia.
     is_cabinet = bool(options) and all(re.search(r"\b(?:ngan|tu)\b", fold(o)) for o in options)
@@ -175,7 +183,9 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
         named = [o for o in options if re.search(rf"(?<!\w){re.escape(fold(o))}(?!\w)", text)]
         if not text or _HEADING_RE.search(text):
             continue
-        if _HARD_RE.search(text):
+        parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải|nhận tại)\s", sentence, maxsplit=1, flags=re.I)
+        is_default = len(parts) == 2 and _REMAINDER_RE.fullmatch(fold(parts[0]))
+        if _HARD_RE.search(fold(parts[1]) if is_default else text):
             return ""
         if _PROHIBIT_RE.search(text):
             banned += named
@@ -186,11 +196,15 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
             if not is_cabinet and re.search(r"\bnhan tai ngan tu\b", text) and "dung " not in text:
                 continue
             return ""
-        parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải|nhận tại)\s", sentence, maxsplit=1, flags=re.I)
         if len(named) != 1 or len(parts) != 2 or fold(named[0]) in fold(parts[0]) or not parts[0].strip():
             return ""
+        if is_default:
+            if exception or remainder:
+                return ""
+            remainder = named[0]
+            continue
         if exception:
-            if not _explicit_match(parts[0], rows):
+            if _check_condition(parts[0], rows) is not True:
                 return ""
             priority.append(named[0])
             continue
@@ -198,10 +212,22 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
         picks.append(named[0])
     if priority:
         return priority[0] if len(set(priority)) == 1 and priority[0] not in banned else ""
-    if len(conditions) < 2 or not rows:
+    if not conditions or not rows:
+        return ""
+    if remainder or any(re.search(r"\bvà\b", c, re.I) for c in conditions):
+        checks = [_check_condition(c, rows) for c in conditions]
+        if None in checks or checks.count(True) > 1:
+            return ""
+        chosen = picks[checks.index(True)] if True in checks else remainder
+        return chosen if chosen not in banned else ""
+    if len(conditions) < 2:
         return ""
     numeric = [bool(re.search(r"\d", c)) for c in conditions]
     if any(numeric) and not all(numeric):
         return ""
-    index = (_pick_by_number if all(numeric) else _pick_by_words)(conditions, rows)
+    if all(numeric):
+        results = _number_checks(conditions, rows)
+        index = results.index(True) if results.count(True) == 1 else None
+    else:
+        index = _pick_by_words(conditions, rows)
     return "" if index is None or picks[index] in banned else picks[index]

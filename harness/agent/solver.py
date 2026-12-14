@@ -74,13 +74,15 @@ def _book(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[s
     raw_checks = got.get("tieu_chi")
     checks = [c for c in raw_checks if isinstance(c, Mapping)] if isinstance(raw_checks, list) else []
     entry = scratch["books"].setdefault(str(task["slot"]), {})
-    if not checks:  # câu trả lời hỏng: hỏi lại một lần, vẫn hỏng thì coi như chưa rõ
+    if (not checks or len(checks) != len(raw_checks)
+            or any("khop" not in c or (c["khop"] is not None and not isinstance(c["khop"], bool)) for c in checks)):
         entry["failed"] = entry.get("failed", 0) + 1
         if entry["failed"] >= 2:
             entry.update(match=False, score=0.0)
         return
     good, bad = (sum(c.get("khop") is v for c in checks) for v in (True, False))
-    entry.update(match=good == len(checks), score=100.0 * (good - bad) / len(checks))
+    # Bìa trái một tiêu chí đã thấy rõ không thể là ứng viên dự phòng.
+    entry.update(match=good == len(checks), score=0.0 if bad else 100.0 * good / len(checks))
 
 
 def _pick_exact(answer: Any, options: list[str]) -> str:
@@ -92,6 +94,7 @@ def _option(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
     """Áp quy chế cho hồ sơ: duyệt từng điều khoản, ngoại lệ thắng quy tắc chung."""
     rejected = scratch["rejected"]
     options = task["options"]
+    retry = scratch.get("asks", {}).get(task["key"], 0) > 1
     numbered = {str(i): name for i, name in enumerate(options, 1)}
     text = (
         f"HỒ SƠ:\n{task['dossier']}\n\nQUY CHẾ:\n{task['rules']}\n\n"
@@ -101,18 +104,43 @@ def _option(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
     )
     if rejected:
         text += f"Các tổ hợp đã bị máy từ chối, chắc chắn sai: {json.dumps(rejected, ensure_ascii=False)}\n"
+    if task.get("cabinets"):
+        # Máy chỉ bác bỏ cả cặp. Không suy rằng cả hai thành phần đều sai.
+        cabinet = task["cabinet"]
+        pairs = [{task["label"]: o, cabinet: c} for o in options for c in task["cabinets"]
+                 if {task["label"]: o, cabinet: c} not in rejected]
+        text += (
+            f"Xét đồng thời ô bao gói và ô «{cabinet}». Có thể chỉ cần sửa một ô. "
+            f"Các cặp còn khả dĩ: {json.dumps(pairs, ensure_ascii=False)}\n"
+            "Đối chiếu riêng từng thuộc tính, ngoại lệ và mốc biên với hồ sơ. "
+            "Chọn đúng một cặp được quy chế chỉ ra, chép đúng hai nhãn lựa chọn. "
+            'Trả JSON {"bao_goi":"...", "ngan_tu":"...", "can_cu":"<ngắn gọn>"}.'
+        )
+        if retry:
+            text += (
+                "\nPhản hồi trước chưa khớp một cặp hợp lệ. Đánh số các cặp còn khả dĩ từ 1 theo thứ tự trên. "
+                'Lần này chỉ trả JSON {"so_cap": <số thứ tự cặp khớp quy chế>}.'
+            )
+        got = _ask(llm_tools, text, model=_MODEL, effort="low", image=False)
+        index = got.get("so_cap")
+        if retry and type(index) is int and 1 <= index <= len(pairs):
+            pair = pairs[index - 1]
+        else:
+            pair = {task["label"]: _pick_exact(got.get("bao_goi"), options),
+                    cabinet: _pick_exact(got.get("ngan_tu"), task["cabinets"])}
+        if pair in pairs:
+            scratch["choices"].update(pair)
+        return
     text += (
         "Đối chiếu đúng thuộc tính, đơn vị và mốc biên. Phân biệt «và» với «hoặc». "
         "Ngoại lệ, điều khoản riêng và điều cấm thắng quy tắc chung. Bao gói và ngăn tủ có thể dùng điều kiện khác nhau. "
         "Chỉ dựa vào tài liệu này. Không chép lại toàn bộ bảng.\n"
         'Trả JSON {"so_muc": <số thứ tự từ 1>, "can_cu": "<trích ngắn điều khoản áp dụng>"}.'
     )
-    retry = scratch.get("asks", {}).get(task["key"], 0) > 1
     if retry:
         text += "\nLần trước sai định dạng. Chỉ trả số thứ tự hợp lệ trong trường so_muc."
-    retry = retry or bool(rejected)
     complex_rule = re.search(r"\b(ngoai le|tru|rieng|bat ke|uu tien|thay vi|xep loai nhu)\b", fold(task["rules"]))
-    strong = retry or complex_rule or len(text) > 1800
+    strong = rejected or retry or complex_rule or len(text) > 1800
     got = _ask(llm_tools, text, model=_MODEL if strong else "gemini-3.5-flash-lite",
                effort="medium" if retry else "low", image=False,
                limit=4096 if retry else (2048 if strong else 1024))

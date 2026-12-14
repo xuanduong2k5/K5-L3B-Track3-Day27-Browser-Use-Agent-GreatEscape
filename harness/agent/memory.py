@@ -128,7 +128,15 @@ def _take_notes(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> None:
     tree = str(snapshot.get("ax_tree") or "")
     papers = scratch_of(memory).setdefault("papers", {})
     if "- listitem" in tree:
-        papers["rules"] = body
+        # Chỉ lược tiêu đề và lời dẫn thuần hướng dẫn đọc. Lưu nguyên văn
+        # trong notes và không bỏ ngoại lệ đứng ngoài danh sách.
+        parts = re.split(r"\n\s*\n", body)
+        if (len(parts) == 3 and re.fullmatch(r"(?:bang |so )?(?:thong so|quy che|quy dinh|huong dan)", fold(parts[0]))
+                and re.fullmatch(r"(?:hay )?doc (?:ky |ca )?(?:(?:hai|cac|moi) )?(?:dieu|dieu khoan|quy dinh) "
+                                 r"truoc khi (?:thao tac|lua chon|xac nhan)[.!]?", fold(parts[1]))):
+            papers["rules"] = parts[2]
+        else:
+            papers["rules"] = body
     elif "- term:" in tree and "- definition:" in tree and "so du dau phien" not in fold(body):
         papers["dossier"] = body
     elif ("- paragraph:" in tree and not find_refs(snapshot, r"^keo ", role="button")
