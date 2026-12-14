@@ -1,9 +1,28 @@
-"""Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
+"""Mô-đun [5] — Nén ngữ cảnh gửi cho model (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_MAX_CHARS = 60_000
+_KEEP_ACTIONS = 6
+_PROGRESS_RE = re.compile(r"(<progress_log>\n)(.*?)(\n</progress_log>)", re.S)
+
+
+def _shorten_progress(match: re.Match[str]) -> str:
+    """Nhật ký chỉ giữ các thao tác gần nhất; lịch sử chữ trong `<room_context>` vẫn còn nguyên."""
+    try:
+        data = json.loads(match.group(2))
+    except ValueError:
+        return match.group(0)
+    data["tried_actions_log"] = [
+        {k: e.get(k) for k in ("name", "region", "ok", "error_code")}
+        for e in (data.get("tried_actions_log") or [])[-_KEEP_ACTIONS:]
+    ]
+    return match.group(1) + json.dumps(data, ensure_ascii=False) + match.group(3)
 
 
 def compress_context(
@@ -12,27 +31,9 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
-    """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
+    """Bỏ thụt lề JSON và thao tác cũ; giữ trọn ủy thác, dữ kiện, `refs` và kết quả thị giác."""
     _ = (snapshot, route, ctx)
-    return default_prompt
+    out = _PROGRESS_RE.sub(_shorten_progress, default_prompt)
+    out = re.sub(r"\n[ \t]+", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out if out.strip() and len(out) <= _MAX_CHARS else default_prompt
