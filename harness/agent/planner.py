@@ -18,9 +18,9 @@ from harness.agent.common import (
     open_closeup,
     otp_ref,
 )
+from harness.agent.rulebook import match_rule
 
 Act = dict[str, Any]
-_PROHIBIT_RE = re.compile(r"\b(?:khong|cam|tranh)\b")
 _CANCEL_RE = re.compile(r"\b(?:huy|doi|tra ve)\b")
 _ACTIVATE_RE = re.compile(r"kich hoat|mo khoa|nhan sach|mo tu")
 _MAX_REPEATS = 3
@@ -139,35 +139,6 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
 # ---------------------------------------------------------------------------- phòng quy chế
 def _options(ref: Mapping[str, Any]) -> list[str]:
     return [o for o in ref.get("options") or [] if o and not o.lstrip().startswith(("—", "-"))]
-
-
-def _mentioned(options: list[str], sentence: str) -> str:
-    text = fold(sentence)
-    hits = [o for o in options if fold(o) in text]
-    return hits[0] if len(hits) == 1 else ""
-
-
-def match_rule(dossier: str, rules: str, options: list[str]) -> str:
-    """Lựa chọn do quy chế mốc năm chỉ định; rỗng nếu quy chế có ngoại lệ hay trục phân loại khác."""
-    year = re.search(r"nam (?:xuat ban|in|phat hanh)\s*:?\s*(\d{4})\b", fold(dossier))
-    if not year:
-        return ""
-    chosen = ""
-    for sentence in re.split(r"\n|(?<=\.)\s", rules):
-        text = fold(sentence)
-        if not any(fold(o) in text for o in options) or _PROHIBIT_RE.search(text):
-            continue
-        before = re.search(r"truoc nam (\d{4})", text)
-        since = re.search(r"tu nam (\d{4})(?: tro di| ve sau)", text)
-        if bool(before) == bool(since):
-            return ""
-        y = int(year.group(1))
-        applies = y < int(before.group(1)) if before else y >= int(since.group(1))  # type: ignore[union-attr]
-        if applies:
-            if chosen:
-                return ""
-            chosen = _mentioned(options, sentence)
-    return chosen
 
 
 def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:

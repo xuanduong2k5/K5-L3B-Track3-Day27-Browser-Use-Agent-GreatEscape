@@ -1,0 +1,151 @@
+"""Đối chiếu hồ sơ với bảng quy chế ($0): trả lựa chọn khi đúng một dòng áp dụng, trả rỗng khi còn nghi ngờ.
+
+Hai kiểu điều kiện được hiểu: khoảng số có đơn vị (năm, cm, %, trang...) và thuộc tính bằng chữ (chất liệu, tình trạng...).
+Gặp ngoại lệ, phủ định lệch nhau, dòng «còn lại» hay nhiều dòng cùng khớp thì nhường cho model.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from harness.agent.common import fold
+
+_PROHIBIT_RE = re.compile(r"\b(?:khong duoc|khong dung|cam|tranh|tuyet doi khong)\b")
+_HARD_RE = re.compile(r"\b(?:ngoai le|ngoai tru|tru khi|tru|uu tien|bat ke|rieng|con lai|khac|neu)\b")
+_IDENTITY_RE = re.compile(r"^(?:ten|nhan de|tua|phieu|ma)\b")
+_NEGATIONS = {"không", "chưa", "chẳng", "phi", "giả"}
+_FILLER = set(
+    "ấn bản sách cuốn quyển vật phẩm tài liệu có là bằng làm được các những mọi với cho loại thì in và của ở".split()
+)
+_NUM = r"(\d+(?:[.,]\d+)?)"
+_UNIT = r"\s*(%|cm|mm|kg|gram|g|trang|do|tuoi|nam|to|lop)?(?![a-z0-9])"
+_A = rf"(nam )?{_NUM}{_UNIT}"
+# (mẫu, có cận dưới, gồm cận dưới, có cận trên, gồm cận trên)
+_INTERVALS = (
+    (rf"tu {_A} (?:den|toi) (?:truoc|duoi) {_A}", 1, 1, 1, 0),
+    (rf"tu {_A} (?:den|toi)(?: het)? {_A}", 1, 1, 1, 1),
+    (rf"(?:tu )?{_A} (?:tro xuong|tro ve truoc|ve truoc)", 0, 0, 1, 1),
+    (rf"(?:khong qua|toi da|den het) {_A}", 0, 0, 1, 1),
+    (rf"toi thieu {_A}", 1, 1, 0, 0),
+    (rf"(?:tu )?{_A} (?:tro len|tro di|tro ve sau|ve sau)", 1, 1, 0, 0),
+    (rf"(?:truoc|duoi|nho hon|it hon|thap hon|mong hon|nhe hon) {_A}", 0, 0, 1, 0),
+    (rf"(?:sau|tren|qua|lon hon|nhieu hon|cao hon|day hon|nang hon) {_A}", 1, 0, 0, 0),
+    (rf"tu {_A}", 1, 1, 0, 0),
+)
+
+
+def _words(text: str) -> set[str]:
+    """Từ còn nguyên dấu: «dó» khác «đỏ», «bìa da» khác «đã»."""
+    return set(re.findall(r"\w+", unicodedata.normalize("NFC", text).lower()))
+
+
+def _number(text: str) -> float:
+    if re.fullmatch(r"\d{1,3}\.\d{3}", text):
+        return float(text.replace(".", ""))
+    return float(text.replace(",", "."))
+
+
+def dossier_rows(note: str) -> list[tuple[str, str]]:
+    """Cặp (thuộc tính, giá trị) ở khối cuối của cận cảnh hồ sơ."""
+    blocks = [b for b in re.split(r"\n\s*\n", note.strip()) if b.strip()]
+    lines = [ln.strip() for ln in blocks[-1].splitlines() if ln.strip()] if blocks else []
+    if len(lines) < 2 or len(lines) % 2:
+        return []
+    return [(k, v) for k, v in zip(lines[::2], lines[1::2]) if not _IDENTITY_RE.search(fold(k))]
+
+
+def _interval(condition: str) -> tuple[str, float, bool, float, bool, str] | None:
+    """(đơn vị, dưới, gồm dưới, trên, gồm trên, phần chữ còn lại) của một điều kiện số."""
+    text = fold(condition)
+    for pattern, has_lo, lo_in, has_hi, hi_in in _INTERVALS:
+        m = re.search(rf"\b{pattern}", text)
+        if not m:
+            continue
+        g = m.groups()
+        units = {("year" if g[i] else g[i + 2] or "") for i in range(0, len(g), 3)}
+        if len(g) == 6 and "" in units:
+            units.discard("")
+        rest = text[: m.start()] + " " + text[m.end():]
+        if len(units) != 1 or re.search(r"\d", rest):
+            return None
+        first, last = _number(g[1]), _number(g[-2])
+        lo = first if has_lo else float("-inf")
+        hi = last if has_hi else float("inf")
+        return units.pop(), lo, bool(lo_in), hi, bool(hi_in), rest
+    return None
+
+
+def _pick_by_number(conditions: list[str], rows: list[tuple[str, str]]) -> int | None:
+    parsed = [_interval(c) for c in conditions]
+    if any(p is None for p in parsed) or len({p[0] for p in parsed if p}) != 1:
+        return None
+    unit = parsed[0][0]  # type: ignore[index]
+    filler = {fold(w) for w in _FILLER}
+    rests = [set(re.findall(r"[a-z]+", p[5])) - filler for p in parsed if p]
+    found = []
+    for label, value in rows:
+        m = re.fullmatch(rf"(?:khoang )?{_A}", fold(value))
+        if not m or not unit:
+            continue
+        names = set(re.findall(r"[a-z]+", fold(label)))
+        got = "year" if "nam" in names and re.fullmatch(r"\d{4}", m.group(2)) else m.group(3) or ""
+        if got == unit and all(r <= names for r in rests):
+            found.append(_number(m.group(2)))
+    if len(found) != 1:
+        return None
+    x = found[0]
+    hits = [
+        i for i, (_, lo, lo_in, hi, hi_in, _r) in enumerate(p for p in parsed if p)
+        if (x > lo or (lo_in and x == lo)) and (x < hi or (hi_in and x == hi))
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _pick_by_words(conditions: list[str], rows: list[tuple[str, str]]) -> int | None:
+    choices = [
+        [w for w in (_words(part) - _FILLER for part in re.split(r"\bhoặc\b|\bhay\b|[,/]", c.lower())) if w]
+        for c in conditions
+    ]
+    if any(not c for c in choices):
+        return None
+    heads = [set().union(*c) for c in choices]
+    shared = set.intersection(*heads)
+    hits: set[int] = set()
+    for i, alternatives in enumerate(choices):
+        for words in alternatives:
+            key = words - shared
+            if not key:
+                return None
+            for label, value in rows:
+                have, name = _words(value), _words(label)
+                if (have & _NEGATIONS) - key or not key <= have | name or key <= name:
+                    continue
+                if shared and not shared & (have | name):
+                    continue
+                hits.add(i)
+    return hits.pop() if len(hits) == 1 else None
+
+
+def match_rule(dossier: str, rules: str, options: list[str]) -> str:
+    """Lựa chọn trong `options` mà dòng quy chế duy nhất áp dụng cho hồ sơ chỉ định; rỗng nếu không chắc."""
+    rows = dossier_rows(dossier)
+    conditions, picks = [], []
+    for sentence in re.split(r"\n|(?<=\.)\s", rules):
+        text = fold(sentence)
+        named = [o for o in options if fold(o) in text]
+        if _HARD_RE.search(text) and (named or re.search(r"\bdung\b|nhan tai", text)):
+            return ""
+        if not named or _PROHIBIT_RE.search(text):
+            continue
+        parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải)\s", sentence, maxsplit=1)
+        if len(named) != 1 or len(parts) != 2 or fold(named[0]) in fold(parts[0]) or not parts[0].strip():
+            return ""
+        conditions.append(parts[0])
+        picks.append(named[0])
+    if len(conditions) < 2 or not rows:
+        return ""
+    numeric = [bool(re.search(r"\d", c)) for c in conditions]
+    if any(numeric) and not all(numeric):
+        return ""
+    index = (_pick_by_number if all(numeric) else _pick_by_words)(conditions, rows)
+    return "" if index is None else picks[index]

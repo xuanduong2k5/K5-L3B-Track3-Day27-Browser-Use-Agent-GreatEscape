@@ -39,7 +39,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** Luật Python theo ngữ nghĩa trang (`agent/planner.py`) chọn hành động trước. Luật không chắc, hoặc một thao tác lặp 3 lần, thì trả về `None` để model quyết định; JSON hỏng được thử lại một lần. `SKILL.md` chỉ mô tả quy trình, không chứa đáp án.
+- **Quyết định:** Luật Python theo ngữ nghĩa trang (`agent/planner.py`) chọn hành động trước. Quy chế bảo quản do `agent/rulebook.py` đối chiếu từng thuộc tính của hồ sơ (năm, kích thước, chất liệu...), chỉ chọn khi đúng một dòng khớp. Luật không chắc, hoặc một thao tác lặp 3 lần, thì trả về `None` để model quyết định; JSON hỏng được thử lại một lần. `SKILL.md` chỉ mô tả quy trình, không chứa đáp án.
 - **Đánh đổi:** Ổn định và rẻ, đổi lại phải bảo trì thêm mã luật. Luật khớp nhầm nguy hiểm hơn luật không khớp, nên điều kiện khớp được viết chặt.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
