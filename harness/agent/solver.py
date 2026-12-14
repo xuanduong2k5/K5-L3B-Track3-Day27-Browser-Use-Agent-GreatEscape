@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, Mapping
 
 from harness.agent.common import fold
@@ -27,13 +28,30 @@ def safe_chat(llm_tools: Mapping[str, Callable[..., Any]], **request: Any) -> Ma
         return {}
 
 
-def _ask(llm_tools: Mapping[str, Callable[..., Any]], text: str, *, model: str, effort: str, image: bool) -> Mapping[str, Any]:
+def _ask(llm_tools: Mapping[str, Callable[..., Any]], text: str, *, model: str, effort: str, image: bool,
+         limit: int = 2048) -> Mapping[str, Any]:
     resp = safe_chat(
         llm_tools, system_prompt=_SYSTEM, user_text=text, model=model, reasoning_effort=effort,
-        send_image=image, max_output_tokens=4096 if effort == "medium" else 2048, temperature=0.0,
+        send_image=image, max_output_tokens=limit, temperature=0.0,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
     return parsed if isinstance(parsed, Mapping) else {}
+
+
+def _overview(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
+    """Một ảnh toàn kệ để tìm lại sách. Nếu ảnh bị che hoặc không chắc, chuyển sang soi riêng."""
+    result = _ask(
+        llm_tools,
+        f"Lời dặn:\n{task['request']}\n"
+        f"Thứ tự vị trí từ trái sang phải, trên xuống dưới: {task['order']}. "
+        f"Chỉ xét vị trí còn lại: {task['candidates']}. "
+        "Đối chiếu màu bìa, hình ở giữa, dấu niêm và hư hại theo từng tiêu chí được nêu. "
+        "Nếu ảnh bị che, khó phân biệt hoặc nhiều bìa cùng khớp thì để du_bang_chung=false. "
+        'Trả JSON {"vi_tri": <số vị trí>, "du_bang_chung": true, "ly_do": "<ngắn gọn>"}.',
+        model=_MODEL, effort="low", image=True, limit=1024,
+    )
+    slot = str(result.get("vi_tri"))
+    scratch["overview"] = slot if slot in task["candidates"] and result.get("du_bang_chung") is True else ""
 
 
 def _book(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:
@@ -92,7 +110,12 @@ def _option(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
     retry = scratch.get("asks", {}).get(task["key"], 0) > 1
     if retry:
         text += "\nLần trước sai định dạng. Chỉ trả số thứ tự hợp lệ trong trường so_muc."
-    got = _ask(llm_tools, text, model=_MODEL, effort="medium" if rejected or retry else "low", image=False)
+    retry = retry or bool(rejected)
+    complex_rule = re.search(r"\b(ngoai le|tru|rieng|bat ke|uu tien|thay vi|xep loai nhu)\b", fold(task["rules"]))
+    strong = retry or complex_rule or len(text) > 1800
+    got = _ask(llm_tools, text, model=_MODEL if strong else "gemini-3.5-flash-lite",
+               effort="medium" if retry else "low", image=False,
+               limit=4096 if retry else (2048 if strong else 1024))
     value = numbered.get(str(got.get("so_muc")).strip())
     if not value:
         value = _pick_exact(got.get("lua_chon"), options)
@@ -155,7 +178,8 @@ def _fields(task: Mapping[str, Any], scratch: dict[str, Any], llm_tools: Mapping
         scratch["choices"]["receiver_label"] = receiver
 
 
-_TASKS = {"fields": _fields, "incident": _incident, "book": _book, "option": _option, "confirm": _confirm, "source": _source}
+_TASKS = {"fields": _fields, "incident": _incident, "book": _book, "overview": _overview,
+          "option": _option, "confirm": _confirm, "source": _source}
 
 
 def answer(task: Mapping[str, Any], memory: dict[str, Any], llm_tools: Mapping[str, Callable[..., Any]]) -> None:

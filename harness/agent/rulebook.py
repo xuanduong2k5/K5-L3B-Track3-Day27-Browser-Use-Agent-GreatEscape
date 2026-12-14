@@ -1,7 +1,7 @@
 """Đối chiếu hồ sơ với bảng quy chế ($0): trả lựa chọn khi đúng một dòng áp dụng, trả rỗng khi còn nghi ngờ.
 
 Hai kiểu điều kiện được hiểu: khoảng số có đơn vị (năm, cm, %, trang...) và thuộc tính bằng chữ (chất liệu, tình trạng...).
-Gặp ngoại lệ, phủ định lệch nhau, dòng «còn lại» hay nhiều dòng cùng khớp thì nhường cho model.
+Chỉ dùng ngoại lệ ghi rõ và kiểm được toàn bộ điều kiện. Nếu còn mơ hồ thì nhường cho model.
 """
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from harness.agent.common import fold
 
 _PROHIBIT_RE = re.compile(r"\b(?:khong duoc|khong dung|cam|tranh|tuyet doi khong)\b")
 _HARD_RE = re.compile(r"\b(?:ngoai le|ngoai tru|tru khi|tru|uu tien|bat ke|rieng|con lai|khac|neu)\b")
+_EXCEPTION_RE = re.compile(r"^(?:ngoại lệ|riêng)\b\s*:?\s*", re.I)
+_BAN_RE = re.compile(r"^(?:tuyet doi )?(?:cam(?: su dung| dung)?|khong (?:duoc )?(?:dung|su dung))\s+")
 _HEADING_RE = re.compile(r"^quy che bao quan\b|doi chieu truc tiep thong so")  # tiêu đề bảng và lời dẫn chung
 _IDENTITY_RE = re.compile(r"^(?:ten|nhan de|tua|phieu|ma)\b")
 _NEGATIONS = {"không", "chưa", "chẳng", "phi", "giả"}
@@ -127,14 +129,48 @@ def _pick_by_words(conditions: list[str], rows: list[tuple[str, str]]) -> int | 
     return hits.pop() if len(hits) == 1 else None
 
 
+def allowed_options(rules: str, options: list[str]) -> list[str]:
+    """Lọc lệnh cấm độc lập trước cả khi gửi lựa chọn cho model. Giữ lại điều cấm có điều kiện."""
+    banned = set()
+    for sentence in re.split(r"\n|(?<=\.)\s", rules):
+        line = fold(sentence).rstrip(".!")
+        ban = _BAN_RE.match(line)
+        if not ban:
+            continue
+        target = line[ban.end():]
+        for option in options:
+            if target in (fold(option), fold(option) + " trong dem mua", fold(option) + " trong moi truong hop"):
+                banned.add(option)
+    return [o for o in options if o not in banned]
+
+
+def _explicit_match(condition: str, rows: list[tuple[str, str]]) -> bool:
+    """Mọi vế của ngoại lệ phải khớp chính xác một dữ kiện, kể cả mốc số và đơn vị."""
+    for clause in re.split(r"\s+và\s+", condition, flags=re.I):
+        if re.search(r"\d", clause):
+            if _pick_by_number([clause], rows) != 0:
+                return False
+            continue
+        words = _words(clause) - _FILLER
+        if not words or words & _NEGATIONS:
+            return False
+        if not any(_words(v) and _words(v) <= words <= _words(k) | _words(v) for k, v in rows):
+            return False
+    return True
+
+
 def match_rule(dossier: str, rules: str, options: list[str]) -> str:
     """Lựa chọn trong `options` mà dòng quy chế duy nhất áp dụng cho hồ sơ chỉ định; rỗng nếu không chắc."""
     rows = dossier_rows(dossier)
-    conditions, picks, banned = [], [], []
+    conditions, picks, banned, priority = [], [], [], []
     # Hai phần có thể dùng hai thuộc tính khác nhau. Chỉ tách nếu mỗi
     # câu bên ngoài phần đang xét chỉ định rõ một thao tác thuộc phần kia.
     is_cabinet = bool(options) and all(re.search(r"\b(?:ngan|tu)\b", fold(o)) for o in options)
     for sentence in re.split(r"\n|(?<=\.)\s", rules):
+        sentence = sentence.strip()
+        exception = _EXCEPTION_RE.match(sentence)
+        if exception:
+            sentence = sentence[exception.end():]
         text = fold(sentence)
         named = [o for o in options if re.search(rf"(?<!\w){re.escape(fold(o))}(?!\w)", text)]
         if not text or _HEADING_RE.search(text):
@@ -153,8 +189,15 @@ def match_rule(dossier: str, rules: str, options: list[str]) -> str:
         parts = re.split(r":|,?\s+(?:sử dụng|dùng|bọc bằng|phải|nhận tại)\s", sentence, maxsplit=1, flags=re.I)
         if len(named) != 1 or len(parts) != 2 or fold(named[0]) in fold(parts[0]) or not parts[0].strip():
             return ""
+        if exception:
+            if not _explicit_match(parts[0], rows):
+                return ""
+            priority.append(named[0])
+            continue
         conditions.append(parts[0])
         picks.append(named[0])
+    if priority:
+        return priority[0] if len(set(priority)) == 1 and priority[0] not in banned else ""
     if len(conditions) < 2 or not rows:
         return ""
     numeric = [bool(re.search(r"\d", c)) for c in conditions]

@@ -18,7 +18,7 @@
 ## [CONTEXT: muc_luc]
 - Thứ tự: tờ dặn (mô tả ấn bản) → ngăn thẻ, kéo ra để lấy chữ số ngăn kệ → bật đèn → `visual_triage_shelf` với `query` là nguyên văn mô tả → rút đúng vị trí được trả về để đọc mã tem.
 - Mã khóa 3 số = chữ số ngăn kệ + hai chữ số trên mã tem. Đọc số hiện tại trên từng bánh, quay theo chiều ngắn hơn và chỉ mở chốt khi cả ba số đều khớp.
-- Nếu mã bị từ chối, loại vị trí đã thử. Xem ảnh cận cảnh của ấn bản khác, đối chiếu từng tiêu chí trên tờ dặn rồi mới dùng tem.
+- Nếu mã bị từ chối, loại vị trí đã thử. Cất cận cảnh và so sánh toàn kệ một lần. Nếu chưa phân biệt được, soi riêng từng cuốn còn lại theo tiêu chí trên tờ dặn rồi mới dùng tem.
 
 ## [CONTEXT: khi_ap]
 - Phải đọc cả hồ sơ ấn bản lẫn bảng quy chế của phiên này. Quy chế có thể phân loại theo năm, chất liệu, tình trạng, kích thước hay thuộc tính khác.

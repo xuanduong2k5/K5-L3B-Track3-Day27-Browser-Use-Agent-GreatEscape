@@ -24,7 +24,7 @@ from harness.agent.common import (
     viewed_book,
     wheel_values,
 )
-from harness.agent.rulebook import match_rule
+from harness.agent.rulebook import allowed_options, match_rule
 
 Act = dict[str, Any]
 _CANCEL_RE = re.compile(r"\b(?:huy|doi an ban|tra ve|tra .{0,15}ve kho|bo qua|ket thuc phien)\b")
@@ -195,6 +195,17 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
     if len(scratch["tried"]) >= _MAX_UNLOCKS:
         return {"type": "done", "reason": "đã kiểm tra các ấn bản khả dĩ, không thử mã thiếu bằng chứng"}
     books = scratch["books"]
+    current = open_closeup(snapshot)
+    if not pick or pick in scratch["tried"]:
+        # Chỉ so sánh toàn kệ khi đã cất cận cảnh và chưa soi riêng cuốn nào còn khả dĩ.
+        candidates = [s for s in slots if s not in scratch["tried"]]
+        if candidates and "overview" not in scratch and not any(s in books for s in candidates):
+            if current:
+                return _click(current, "cất cận cảnh để đối chiếu cả kệ")
+            return _ask(ctx, "overview", "", request=slip, order=list(slots), candidates=candidates)
+        pick = scratch.get("overview", "")
+        if pick not in candidates:
+            pick = ""
     # Dùng trực tiếp vị trí đã được so sánh trên cả kệ. Chỉ soi lại nếu thiếu
     # kết quả hoặc chính ổ khóa bác bỏ nó. Không cần gọi chat lần hai cho cùng ảnh.
     if pick and pick not in scratch["tried"]:
@@ -205,7 +216,6 @@ def _shelf(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
         return {"type": "done", "reason": "không có bìa nào còn phù hợp với mô tả"}
     viewing = viewed_book(snapshot)[0] == slot
     book = slots[slot]
-    current = open_closeup(snapshot)
     if not ready:
         if viewing:
             return _ask(ctx, "book", slot, slot=slot, request=slip)
@@ -304,7 +314,7 @@ def _climate(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> Act | None:
             if actual in _options(box):
                 scratch["choices"][label] = actual
             continue
-        options = _options(box)
+        options = allowed_options(rules, _options(box))
         if field == "cabinet":
             first = boxes[0]["name"]
             excluded = {p.get(label) for p in scratch["rejected"]

@@ -32,14 +32,14 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
 
-- **Quyết định:** Dùng kết quả `gemini-decision-1` để chọn vị trí trên kệ. Chỉ gửi ảnh cận cảnh nếu không có vị trí dùng được hoặc mã bị từ chối. Khi khôi phục bước thao tác, ưu tiên `gemini-3.5-flash-lite` và dùng `gemini-3.8-flash` khi có cảnh báo hay cần sửa câu trả lời.
+- **Quyết định:** Dùng kết quả `gemini-decision-1` để chọn vị trí trên kệ. Nếu công cụ không dùng được hoặc mã bị từ chối, so sánh các vị trí còn lại bằng một ảnh toàn kệ. Chỉ soi từng bìa nếu ảnh toàn kệ chưa đủ rõ hoặc vị trí đề xuất tiếp tục bị từ chối. Khi khôi phục bước thao tác, ưu tiên `gemini-3.5-flash-lite` và dùng `gemini-3.8-flash` khi có cảnh báo hay cần sửa câu trả lời.
 - **Đánh đổi:** Cách này giảm số lần gửi ảnh. Nếu nhận sai ấn bản, việc kiểm tra từng cuốn còn lại sẽ tốn thêm bước và chi phí.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** `agent/planner.py` ưu tiên luật theo nội dung trang. `agent/rulebook.py` đối chiếu thuộc tính hồ sơ với quy chế. Khi thiếu bằng chứng, agent hỏi từng câu hẹp, tối đa 10 câu mỗi phòng. Nếu cần model đề xuất thao tác, agent kiểm tra vai trò, vùng và ref hiện tại, cho sửa một lần và giới hạn 5 bước khôi phục mỗi phòng.
+- **Quyết định:** `agent/planner.py` ưu tiên luật theo nội dung trang. `agent/rulebook.py` đối chiếu thuộc tính hồ sơ với quy chế. Quy định cấm rõ ràng được lọc trước khi hỏi model. Chỉ áp dụng ngoại lệ trực tiếp khi kiểm được từng điều kiện. Khi thiếu bằng chứng, agent hỏi từng câu hẹp, tối đa 10 câu mỗi phòng. Nếu cần model đề xuất thao tác, agent kiểm tra vai trò, vùng và ref hiện tại, cho sửa một lần và giới hạn 5 bước khôi phục mỗi phòng.
 - **Đánh đổi:** Giới hạn số lần hỏi và dừng khi trang nhiều lần không đổi giúp tránh lặp đến hết ngân sách. Agent có thể dừng sớm nếu giao diện cập nhật chậm.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
@@ -58,7 +58,7 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 - Bản mặc định chạy **3 lượt model thật**, trừ vào key 2 USD, và hỏi xác nhận trước. Thêm `--yes` để bỏ qua câu hỏi.
 - Nếu không lượt nào qua đủ 4/4 phòng, ghi `N/A` ở cột `T / T₀`.
 
-Bảng dưới ghi số đo của phiên bản trước khi sửa vòng lặp và cách xử lý ảnh. Bản sửa được kiểm tra ngoại tuyến, chưa đo lại chi phí với model thật.
+Bảng dưới ghi số đo của phiên bản trước khi sửa vòng lặp và cách xử lý ảnh. Các lượt kiểm tra riêng của bản sửa được ghi dưới bảng.
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
@@ -69,6 +69,15 @@ Bảng dưới ghi số đo của phiên bản trước khi sửa vòng lặp v�
 - Phòng qua tính trên 3 lượt × 4 phòng. Token là token chat; lượt đọc ảnh bằng `gemini-decision-1` không ghi token.
 - Bản nền ghi riêng từng lượt. Lượt 1 bị `TIMEOUT` nên sổ ghi 0 token và $0, dù đã có gọi model.
 - Bản nền dao động mạnh: một lần đo khác cùng đề chỉ được 8,4 điểm (2/12 phòng).
+
+### Kiểm tra riêng sau khi sửa vòng lặp
+
+Mỗi đề chạy một lượt `simulation.watch_agent --live --auto-user-otp` với cầu chì 0,01 USD và thời gian chờ chủ thẻ 45 giây. Cả hai lượt đều dùng đúng một lần `gemini-decision-1`, không gọi chat. Tổng chi phí chuẩn của hai lượt theo sổ là 0,0002 USD. Với hạn mức này, ngưỡng dự phòng 0,02 USD của agent sẽ chặn yêu cầu chat nếu cần khôi phục.
+
+- `public_case_1` qua 3/4 phòng. Máy chủ chấp nhận bàn giao nhưng tiến trình chủ thẻ giả lập không hoàn tất trước hạn (`OWNER_OTP_FAILED`). Khi phát lại với dịch vụ AI mô phỏng, cả bốn phòng đều qua.
+- `public_case_2` qua 4/4 phòng, kể cả khi biểu mẫu yêu cầu bổ sung thông tin.
+
+Hai lượt đơn này chỉ đo hành vi và chi phí, chưa đủ để kết luận độ ổn định qua ba lượt hay dự báo điểm đề ẩn.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
